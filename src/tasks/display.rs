@@ -15,6 +15,7 @@ use log::{error, info, warn};
 use crate::{
     apps::App,
     metrics::RateCounter,
+    nvs::FLASH_BUSY,
     state::SharedMatrixHubState,
     tasks::{FrameBufferExchange, hub75::FrameBuffer},
 };
@@ -59,6 +60,12 @@ async fn display_task_impl(
     let mut tps_counter = RateCounter::init(Duration::from_secs(1));
 
     loop {
+        // if FLASH_BUSY.load(Ordering::Acquire) {
+        //     while FLASH_BUSY.load(Ordering::Acquire) {
+        //         core::hint::spin_loop();
+        //     }
+        // }
+
         frame_buffer.erase();
         let apps_guard = apps.lock().await;
         if !apps_guard.is_empty() {

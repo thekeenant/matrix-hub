@@ -18,6 +18,7 @@ use log::info;
 
 use crate::{
     metrics::RateCounter,
+    nvs::FLASH_BUSY,
     tasks::{FrameBufferExchange, RateLimiter},
 };
 
@@ -165,6 +166,12 @@ async fn hub75_task_impl(
     let mut frame_buffer = Some(frame_buffer);
 
     loop {
+        // if FLASH_BUSY.load(Ordering::Acquire) {
+        //     while FLASH_BUSY.load(Ordering::Acquire) {
+        //         core::hint::spin_loop();
+        //     }
+        // }
+
         // if there is a new buffer available, swap it and send the old one
         if rendered_buffer.signaled() {
             let new_fb = rendered_buffer.wait().await;

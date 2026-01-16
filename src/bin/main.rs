@@ -6,6 +6,7 @@
 extern crate alloc;
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_executor::Spawner;
 use embassy_net::DhcpConfig;
@@ -18,17 +19,22 @@ use esp_hal::{
     i2c::master::{Config as I2cConfig, I2c},
     interrupt::{Priority, software::SoftwareInterruptControl},
     rng::Rng,
+    system::CpuControl,
     time::Rate,
     timer::timg::TimerGroup,
 };
 use esp_radio::wifi::WifiMode;
 use esp_rtos::embassy::{Executor, InterruptExecutor};
-use log::info;
+use log::{error, info};
 use matrix_hub::{
     apps::App,
     metrics::RenderMetrics,
     mk_static,
-    proto::app_state::MatrixHubState,
+    nvs::FLASH_BUSY,
+    proto::app_state::{
+        Config, MatrixHubState,
+        key_value_storage::{Key, value::Value},
+    },
     tasks::{
         FrameBufferExchange,
         accelerometer::accelerometer_task,
@@ -182,20 +188,6 @@ async fn main(spawner: Spawner) {
         esp_storage::FlashStorage::new(peripherals.FLASH)
     );
 
-    matrix_hub::nvs::register_flash_storage(flash_storage as *mut _);
-
-    if let Ok(Some(bt)) = matrix_hub::nvs::load_backtrace(flash_storage) {
-        if !bt.program_counters.is_empty() {
-            info!(
-                "Stored panic backtrace ({} frames):",
-                bt.program_counters.len()
-            );
-            for pc in bt.program_counters {
-                info!("  0x{:08x}", pc);
-            }
-        }
-    }
-
     {
         let config =
             matrix_hub::nvs::load_config(flash_storage).expect("Failed to load config from NVS");
@@ -268,8 +260,11 @@ async fn main(spawner: Spawner) {
         clock: peripherals.GPIO2.degrade(),
         latch: peripherals.GPIO47.degrade(),
     };
+
+    let cpu_ctrl_1 = peripherals.CPU_CTRL;
+
     esp_rtos::start_second_core(
-        peripherals.CPU_CTRL,
+        cpu_ctrl_1,
         sw_ints.software_interrupt0,
         sw_ints.software_interrupt1,
         mk_static!(
@@ -330,6 +325,32 @@ async fn main(spawner: Spawner) {
 
     info!("main: entering idle loop");
     loop {
+        // let mut cpu_ctrl = unsafe { esp_hal::peripherals::CPU_CTRL::steal() };
+        // let mut controller = CpuControl::new(cpu_ctrl);
+
+        // FLASH_BUSY.store(true, Ordering::Release);
+
+        // // park cpu1
+        // info!("Parking CPU1 to save config");
+        // unsafe {
+        //     controller.park_core(esp_hal::system::Cpu::AppCpu);
+        // }
+
+        // let value = matrix_hub::proto::app_state::key_value_storage::Value {
+        //     value: Some(Value::Config(Config::default())),
+        // };
+        // if let Err(e) = matrix_hub::nvs::save(flash_storage, Key::Config, value) {
+        //     error!("Failed to save config to NVS: {}", e);
+        // }
+
+        // info!("Unparking CPU1 to resume operation");
+        // // unpark cpu1
+        // unsafe {
+        //     controller.unpark_core(esp_hal::system::Cpu::AppCpu);
+        // }
+
+        // FLASH_BUSY.store(false, Ordering::Release);
+
         Timer::after(Duration::from_secs(10)).await;
     }
 }

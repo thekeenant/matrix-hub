@@ -5,7 +5,7 @@ extern crate alloc;
 use alloc::{string::String, vec::Vec};
 use core::{
     ptr,
-    sync::atomic::{AtomicPtr, Ordering},
+    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
 };
 
 use embedded_storage::{ReadStorage, Storage};
@@ -19,29 +19,7 @@ use crate::proto::app_state::{
 
 const STORAGE_MAX_SIZE: usize = 4096;
 
-static GLOBAL_FLASH_STORAGE: AtomicPtr<esp_storage::FlashStorage<'static>> =
-    AtomicPtr::new(ptr::null_mut());
-
-/// Register a global flash storage handle for use in crash/panic contexts.
-///
-/// # Safety
-/// The pointer must remain valid for the lifetime of the program and must not be used
-/// concurrently with other flash operations.
-pub fn register_flash_storage(storage: *mut esp_storage::FlashStorage<'static>) {
-    GLOBAL_FLASH_STORAGE.store(storage, Ordering::Release);
-}
-
-pub(crate) fn with_global_flash_storage<R>(
-    f: impl FnOnce(&mut esp_storage::FlashStorage<'static>) -> R,
-) -> Option<R> {
-    let ptr = GLOBAL_FLASH_STORAGE.load(Ordering::Acquire);
-    if ptr.is_null() {
-        return None;
-    }
-
-    // Safety: caller upholds pointer validity; intended for best-effort panic-time writes.
-    Some(f(unsafe { &mut *ptr }))
-}
+pub static FLASH_BUSY: AtomicBool = AtomicBool::new(false);
 
 fn default_kv_storage() -> KeyValueStorage {
     KeyValueStorage {

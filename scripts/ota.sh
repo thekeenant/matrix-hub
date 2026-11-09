@@ -2,7 +2,8 @@
 # Update the firmware over WiFi.
 #
 # Usage: scripts/ota.sh [device-ip] [firmware.elf]
-#   (or set MATRIX_HUB_IP). Build first: cargo build --release
+#   The IP defaults to MATRIX_HUB_IP (environment or .env).
+#   Build first: cargo build --release
 #
 # The device installs the image into its spare slot and restarts into it.
 # If the new firmware doesn't come up healthy (WiFi + 60s running), the
@@ -10,9 +11,14 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-IP="${1:-${MATRIX_HUB_IP:-192.168.1.154}}"
+env_value() { grep -E "^$1=" "$ROOT/.env" 2>/dev/null | cut -d= -f2-; }
+IP="${1:-${MATRIX_HUB_IP:-$(env_value MATRIX_HUB_IP)}}"
+if [ -z "$IP" ]; then
+    echo "Usage: $0 <device-ip> (or set MATRIX_HUB_IP in .env)" >&2
+    exit 1
+fi
 ELF="${2:-$ROOT/target/xtensa-esp32s3-espidf/release/matrix-hub}"
-PASSWORD="$(grep -E '^OTA_PASSWORD=' "$ROOT/.env" | cut -d= -f2-)"
+PASSWORD="$(env_value OTA_PASSWORD)"
 VERSION="$(git -C "$ROOT" describe --always --dirty)"
 
 TMP="$(mktemp -d)"

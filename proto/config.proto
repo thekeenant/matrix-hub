@@ -16,6 +16,10 @@ message DeviceConfig {
     uint32 brightness = 2;
     // Minimum minutes before a train arrives to show it
     optional uint32 min_minutes = 3;
+    // Scroll long destinations all the way around, back to where they
+    // started, before moving on to the next station. Off: scroll until the
+    // end of the name is visible, then hold.
+    optional bool marquee_full_loop = 4;
 }
 
 // Request to update the device configuration following AIP-134

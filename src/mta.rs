@@ -1,6 +1,7 @@
 //! Platform side of the MTA app: downloads feeds over HTTPS on the
 //! background worker, with diagnostics breadcrumbs.
 
+use matrix_hub_core::apps::mta::render::ScrollMode;
 use matrix_hub_core::apps::mta::{FeedSource, Fetcher, FETCH_INTERVAL};
 
 use crate::diag::{self, Crumb, Stage};
@@ -13,6 +14,16 @@ pub fn start_fetching(mut fetcher: Fetcher) -> Box<dyn Send> {
         fetcher.run(&mut HttpFeedSource);
         diag::WORKER.enter(Stage::WorkerSleep);
     }))
+}
+
+/// [`matrix_hub_core::apps::mta::ReadScrollMode`] for the device: the
+/// "full loop" marquee setting from the web UI (off by default).
+pub fn scroll_mode() -> ScrollMode {
+    if crate::storage::with_config(|c| c.marquee_full_loop.unwrap_or(false)) {
+        ScrollMode::FullLoop
+    } else {
+        ScrollMode::HoldAtEnd
+    }
 }
 
 struct HttpFeedSource;

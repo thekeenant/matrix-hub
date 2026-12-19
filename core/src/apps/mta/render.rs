@@ -58,46 +58,79 @@ pub const SCROLL_TIME_PER_PIXEL_MS: f32 = 50.0;
 pub const SCROLL_HOLD_END_MS: f32 = 1000.0;
 /// How long a station is shown when nothing needs scrolling
 const NO_SCROLL_CYCLE_MS: f32 = 5000.0;
+/// Blank space between the end of a looping destination and its next copy
+const LOOP_GAP: i32 = 3 * CHAR_WIDTH;
+
+/// How destinations too wide to fit are scrolled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollMode {
+    /// Scroll until the end of the text is visible, then hold there.
+    #[default]
+    HoldAtEnd,
+    /// Keep scrolling, with the text wrapping around, until it is back
+    /// where it started.
+    FullLoop,
+}
 
 /// Destinations too wide to fit hold, scroll left one pixel per
-/// `SCROLL_TIME_PER_PIXEL_MS`, then hold at the end.
+/// `SCROLL_TIME_PER_PIXEL_MS`, then hold: at the end of the text
+/// ([`ScrollMode::HoldAtEnd`]) or back at the start ([`ScrollMode::FullLoop`]).
 pub struct ScrollState {
     /// Time since the station came on screen
     pub elapsed_ms: f32,
+    pub mode: ScrollMode,
 }
 
 impl ScrollState {
+    /// How far the text moves before it stops, or `None` if it fits.
+    fn scroll_distance(
+        mode: ScrollMode,
+        text_width: i32,
+        available_width: i32,
+    ) -> Option<i32> {
+        if text_width <= available_width {
+            return None;
+        }
+        Some(match mode {
+            ScrollMode::HoldAtEnd => text_width - available_width,
+            // One full period: the next copy lands where the text started
+            ScrollMode::FullLoop => text_width + LOOP_GAP,
+        })
+    }
+
+    /// Horizontal offset of the text (zero or negative).
     pub fn calculate_offset(
         &self,
         text_width: i32,
         available_width: i32,
     ) -> i32 {
-        if text_width <= available_width {
+        let Some(distance) =
+            Self::scroll_distance(self.mode, text_width, available_width)
+        else {
             return 0;
-        }
-        let max_scroll = text_width - available_width;
-        let scroll_duration = SCROLL_TIME_PER_PIXEL_MS * max_scroll as f32;
-        let elapsed = self.elapsed_ms;
-
-        if elapsed < SCROLL_HOLD_START_MS {
-            0
-        } else if elapsed < SCROLL_HOLD_START_MS + scroll_duration {
-            let progress = elapsed - SCROLL_HOLD_START_MS;
-            let offset = (progress / SCROLL_TIME_PER_PIXEL_MS) as i32;
-            -(offset.min(max_scroll))
-        } else {
-            -max_scroll
+        };
+        let progress = (self.elapsed_ms - SCROLL_HOLD_START_MS).max(0.0);
+        let offset =
+            ((progress / SCROLL_TIME_PER_PIXEL_MS) as i32).min(distance);
+        match self.mode {
+            ScrollMode::HoldAtEnd => -offset,
+            // After a full period the text is back at its starting position
+            ScrollMode::FullLoop => -(offset % distance),
         }
     }
 
     /// Total duration of one full scroll cycle in ms (hold → scroll → hold)
-    pub fn cycle_ms_for(text_width: i32, available_width: i32) -> f32 {
-        if text_width <= available_width {
+    pub fn cycle_ms_for(
+        mode: ScrollMode,
+        text_width: i32,
+        available_width: i32,
+    ) -> f32 {
+        let Some(distance) =
+            Self::scroll_distance(mode, text_width, available_width)
+        else {
             return NO_SCROLL_CYCLE_MS;
-        }
-        let max_scroll = text_width - available_width;
-        SCROLL_TIME_PER_PIXEL_MS
-            .mul_add(max_scroll as f32, SCROLL_HOLD_START_MS)
+        };
+        SCROLL_TIME_PER_PIXEL_MS.mul_add(distance as f32, SCROLL_HOLD_START_MS)
             + SCROLL_HOLD_END_MS
     }
 }
@@ -335,7 +368,8 @@ fn render_destination(
     // Nothing is drawn if there's no room: the clip box is then empty
     let available = clip_right - DESTINATION_X;
     let text_width = dest.len() as i32 * CHAR_WIDTH;
-    let x = DESTINATION_X + scroll.calculate_offset(text_width, available);
+    let offset = scroll.calculate_offset(text_width, available);
+    let x = DESTINATION_X + offset;
 
     let mut clipped = ClippedFramebuffer {
         target: fb,
@@ -346,12 +380,14 @@ fn render_destination(
             bottom: y + 3,
         },
     };
-    let _ = Text::new(
-        dest,
-        Point::new(x, y),
-        MonoTextStyle::new(&FONT_7X13, Rgb888::WHITE),
-    )
-    .draw(&mut clipped);
+    let style = MonoTextStyle::new(&FONT_7X13, Rgb888::WHITE);
+    let _ = Text::new(dest, Point::new(x, y), style).draw(&mut clipped);
+    // While looping, the next copy follows the text in from the right
+    if scroll.mode == ScrollMode::FullLoop && offset < 0 {
+        let next_x = x + text_width + LOOP_GAP;
+        let _ =
+            Text::new(dest, Point::new(next_x, y), style).draw(&mut clipped);
+    }
 }
 
 // ============================================================================
@@ -383,7 +419,7 @@ fn resolve_destination<'a>(train: &Train, direction: &'a str) -> &'a str {
 }
 
 /// Compute the full scroll cycle duration in ms for a given station's platforms.
-pub fn compute_cycle_ms(platforms: &[Platform]) -> f32 {
+pub fn compute_cycle_ms(platforms: &[Platform], mode: ScrollMode) -> f32 {
     // Estimate the times as two "10m" columns
     let times_width = 2 * (COL1_MAX_W + TIME_SPACING);
     let available = WIDTH as i32 - DESTINATION_X - RIGHT_MARGIN - times_width;
@@ -394,7 +430,11 @@ pub fn compute_cycle_ms(platforms: &[Platform]) -> f32 {
             Some(resolve_destination(p.trains.first()?, &p.direction))
         })
         .map(|dest| {
-            ScrollState::cycle_ms_for(dest.len() as i32 * CHAR_WIDTH, available)
+            ScrollState::cycle_ms_for(
+                mode,
+                dest.len() as i32 * CHAR_WIDTH,
+                available,
+            )
         })
         .fold(NO_SCROLL_CYCLE_MS, f32::max)
 }
@@ -454,13 +494,31 @@ mod tests {
     use googletest::prelude::*;
 
     fn offset_at(elapsed_ms: f32, text_width: i32, available: i32) -> i32 {
-        ScrollState { elapsed_ms }.calculate_offset(text_width, available)
+        ScrollState {
+            elapsed_ms,
+            mode: ScrollMode::HoldAtEnd,
+        }
+        .calculate_offset(text_width, available)
+    }
+
+    fn loop_offset_at(elapsed_ms: f32, text_width: i32, available: i32) -> i32 {
+        ScrollState {
+            elapsed_ms,
+            mode: ScrollMode::FullLoop,
+        }
+        .calculate_offset(text_width, available)
     }
 
     #[gtest]
     fn text_that_fits_never_scrolls() {
+        for mode in [ScrollMode::HoldAtEnd, ScrollMode::FullLoop] {
+            expect_that!(
+                ScrollState::cycle_ms_for(mode, 50, 80),
+                eq(NO_SCROLL_CYCLE_MS)
+            );
+        }
         expect_that!(offset_at(99_999.0, 50, 50), eq(0));
-        expect_that!(ScrollState::cycle_ms_for(50, 80), eq(NO_SCROLL_CYCLE_MS));
+        expect_that!(loop_offset_at(99_999.0, 50, 50), eq(0));
     }
 
     #[gtest]
@@ -470,9 +528,34 @@ mod tests {
         expect_that!(offset_at(2_500.0 + 10.0 * 50.0, 120, 100), eq(-10));
         expect_that!(offset_at(2_500.0 + 25.0 * 50.0, 120, 100), eq(-20));
         expect_that!(
-            ScrollState::cycle_ms_for(120, 100),
+            ScrollState::cycle_ms_for(ScrollMode::HoldAtEnd, 120, 100),
             eq(SCROLL_HOLD_START_MS
                 + 20.0 * SCROLL_TIME_PER_PIXEL_MS
+                + SCROLL_HOLD_END_MS)
+        );
+    }
+
+    #[gtest]
+    fn full_loop_scrolls_past_the_end_and_comes_back_to_the_start() {
+        // One period is the text plus the gap: 120 + 21 = 141px
+        let period = 120 + LOOP_GAP;
+        expect_that!(loop_offset_at(2_499.0, 120, 100), eq(0));
+        // Unlike HoldAtEnd, it keeps going past the end of the text
+        expect_that!(loop_offset_at(2_500.0 + 30.0 * 50.0, 120, 100), eq(-30));
+        expect_that!(
+            loop_offset_at(2_500.0 + (period - 1) as f32 * 50.0, 120, 100),
+            eq(-(period - 1))
+        );
+        // Then it is back where it started, and stays there
+        expect_that!(
+            loop_offset_at(2_500.0 + period as f32 * 50.0, 120, 100),
+            eq(0)
+        );
+        expect_that!(loop_offset_at(99_999.0, 120, 100), eq(0));
+        expect_that!(
+            ScrollState::cycle_ms_for(ScrollMode::FullLoop, 120, 100),
+            eq(SCROLL_HOLD_START_MS
+                + period as f32 * SCROLL_TIME_PER_PIXEL_MS
                 + SCROLL_HOLD_END_MS)
         );
     }
@@ -497,12 +580,69 @@ mod tests {
             trains: vec![],
         };
 
-        expect_that!(compute_cycle_ms(&[]), eq(NO_SCROLL_CYCLE_MS));
+        let hold = ScrollMode::HoldAtEnd;
+        expect_that!(compute_cycle_ms(&[], hold), eq(NO_SCROLL_CYCLE_MS));
         expect_that!(
-            compute_cycle_ms(&[short.clone(), empty]),
+            compute_cycle_ms(&[short.clone(), empty], hold),
             eq(NO_SCROLL_CYCLE_MS)
         );
-        expect_that!(compute_cycle_ms(&[short, long]), gt(NO_SCROLL_CYCLE_MS));
+        let both = [short, long];
+        expect_that!(compute_cycle_ms(&both, hold), gt(NO_SCROLL_CYCLE_MS));
+        // A full loop travels further than scrolling to the end
+        expect_that!(
+            compute_cycle_ms(&both, ScrollMode::FullLoop),
+            gt(compute_cycle_ms(&both, hold))
+        );
+    }
+
+    fn draw_long_destination(elapsed_ms: f32, mode: ScrollMode) -> Framebuffer {
+        let mut fb = Framebuffer::new();
+        // "Far Rockaway-Mott Av" doesn't fit next to one arrival time
+        let station = StationState::Live(vec![platform("S", "H11S")]);
+        render_station(
+            &mut fb,
+            &station,
+            "A",
+            &ScrollState { elapsed_ms, mode },
+        );
+        fb
+    }
+
+    /// Lit pixels in the first `width` columns of the destination area.
+    fn lit_at_start_of_destination(fb: &Framebuffer, width: i32) -> usize {
+        let rows = (FIRST_ROW_Y - 10)..=(FIRST_ROW_Y + 3);
+        rows.flat_map(|y| {
+            (DESTINATION_X..DESTINATION_X + width).map(move |x| (x, y))
+        })
+        .filter(|&(x, y)| {
+            fb.pixels[Framebuffer::index(x as u32, y as u32)] != Rgb888::BLACK
+        })
+        .count()
+    }
+
+    #[gtest]
+    fn full_loop_ends_on_the_frame_it_started_on() {
+        let text_width = "Far Rockaway-Mott Av".len() as i32 * CHAR_WIDTH;
+        let period_ms =
+            (text_width + LOOP_GAP) as f32 * SCROLL_TIME_PER_PIXEL_MS;
+        let start = draw_long_destination(0.0, ScrollMode::FullLoop);
+        let end = draw_long_destination(
+            SCROLL_HOLD_START_MS + period_ms,
+            ScrollMode::FullLoop,
+        );
+        expect_that!(end.pixels == start.pixels, eq(true));
+    }
+
+    #[gtest]
+    fn full_loop_brings_the_next_copy_in_behind_the_text() {
+        // 3px short of a full loop: the first copy ended a whole gap ago, so
+        // anything lit at the start of the line is the next copy coming in
+        let text_width = "Far Rockaway-Mott Av".len() as i32 * CHAR_WIDTH;
+        let pixels = text_width + LOOP_GAP - 3;
+        let elapsed =
+            SCROLL_HOLD_START_MS + pixels as f32 * SCROLL_TIME_PER_PIXEL_MS;
+        let looping = draw_long_destination(elapsed, ScrollMode::FullLoop);
+        expect_that!(lit_at_start_of_destination(&looping, CHAR_WIDTH), gt(0));
     }
 
     #[gtest]

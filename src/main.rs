@@ -95,7 +95,12 @@ fn main() -> Result<()> {
     platform::set_current_task_priority(MAIN_TASK_PRIORITY);
 
     let mut apps = AppManager::new(vec![
-        || Box::new(apps::mta::MtaApp::new(mta::start_fetching)),
+        || {
+            Box::new(apps::mta::MtaApp::new(
+                mta::start_fetching,
+                mta::scroll_mode,
+            ))
+        },
         || Box::new(apps::plasma::PlasmaApp::new()),
         || Box::new(apps::particles::ParticleApp::new()),
         || Box::new(apps::settings::SettingsApp::new(config::AP_SSID)),

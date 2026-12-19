@@ -1,7 +1,7 @@
 import { DeviceConfig, UpdateConfigRequest } from './generated/proto/config';
 
 /** Fields of DeviceConfig that can be updated independently (AIP-134 mask). */
-export type ConfigField = 'wifi' | 'brightness' | 'min_minutes';
+export type ConfigField = 'wifi' | 'brightness' | 'min_minutes' | 'marquee_full_loop';
 
 export async function fetchConfig(): Promise<DeviceConfig> {
   const response = await fetch('/api/config');

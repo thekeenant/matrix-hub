@@ -21,7 +21,7 @@ use crate::apps::{App, Frame};
 use crate::buffer::Framebuffer;
 
 use data::{StationData, StationState};
-use render::{compute_cycle_ms, render_station};
+use render::{ScrollMode, compute_cycle_ms, render_station};
 use routes::get_route_info;
 
 use log::info;
@@ -119,6 +119,10 @@ pub trait FeedSource {
 /// handle is dropped.
 pub type StartFetching = fn(Fetcher) -> Box<dyn Send>;
 
+/// Reads the current scroll setting. Called each time a station comes on
+/// screen, so a change takes effect at the next station.
+pub type ReadScrollMode = fn() -> ScrollMode;
+
 /// One fetch-everything pass per call, remembering consecutive failures.
 #[derive(Debug)]
 pub struct Fetcher {
@@ -191,6 +195,9 @@ impl Fetcher {
 
 pub struct MtaApp {
     start_fetching: StartFetching,
+    read_scroll_mode: ReadScrollMode,
+    /// The scroll setting for the station on screen
+    scroll_mode: ScrollMode,
     /// Keeps the background job alive; dropping it stops fetching
     fetch_job: Option<Box<dyn Send>>,
     shared: Shared,
@@ -203,7 +210,10 @@ pub struct MtaApp {
 }
 
 impl MtaApp {
-    pub fn new(start_fetching: StartFetching) -> Self {
+    pub fn new(
+        start_fetching: StartFetching,
+        read_scroll_mode: ReadScrollMode,
+    ) -> Self {
         let stations: Vec<StationData> = STATION_CONFIGS
             .iter()
             .map(|c| StationData {
@@ -214,6 +224,8 @@ impl MtaApp {
 
         Self {
             start_fetching,
+            read_scroll_mode,
+            scroll_mode: read_scroll_mode(),
             fetch_job: None,
             shared: Arc::new(Mutex::new(SharedStations {
                 dirty: false,
@@ -236,14 +248,15 @@ impl MtaApp {
         if self.scroll_elapsed_ms >= self.scroll_cycle_ms {
             self.scroll_elapsed_ms = 0.0;
             self.current_idx = (self.current_idx + 1) % self.stations.len();
+            self.scroll_mode = (self.read_scroll_mode)();
             self.recalculate_cycle();
         }
     }
 
     fn recalculate_cycle(&mut self) {
         let platforms = self.current_station().state.platforms();
-        self.scroll_cycle_ms =
-            compute_cycle_ms(platforms).max(MIN_STATION_DISPLAY_MS);
+        self.scroll_cycle_ms = compute_cycle_ms(platforms, self.scroll_mode)
+            .max(MIN_STATION_DISPLAY_MS);
     }
 
     /// Adopt fresh data from the background job, if there is any. Never
@@ -281,6 +294,7 @@ impl App for MtaApp {
         let station = self.current_station();
         let scroll = render::ScrollState {
             elapsed_ms: self.scroll_elapsed_ms,
+            mode: self.scroll_mode,
         };
         render_station(fb, &station.state, &station.route, &scroll);
     }
@@ -305,6 +319,19 @@ mod tests {
     fn capture_fetcher(fetcher: Fetcher) -> Box<dyn Send> {
         STARTED.with(|s| s.borrow_mut().push(fetcher));
         Box::new(())
+    }
+
+    const fn hold_at_end() -> ScrollMode {
+        ScrollMode::HoldAtEnd
+    }
+
+    thread_local! {
+        static SCROLL_SETTING: std::cell::Cell<ScrollMode> =
+            const { std::cell::Cell::new(ScrollMode::HoldAtEnd) };
+    }
+
+    fn scroll_setting() -> ScrollMode {
+        SCROLL_SETTING.with(std::cell::Cell::get)
     }
 
     fn started_count() -> usize {
@@ -394,11 +421,11 @@ mod tests {
 
     #[gtest]
     fn waits_for_wifi_and_a_short_delay_before_fetching() {
-        let mut app = MtaApp::new(capture_fetcher);
+        let mut app = MtaApp::new(capture_fetcher, hold_at_end);
         app.update(&frame(300.0, false));
         expect_that!(started_count(), eq(0), "not connected");
 
-        let mut app = MtaApp::new(capture_fetcher);
+        let mut app = MtaApp::new(capture_fetcher, hold_at_end);
         app.update(&frame(100.0, true));
         expect_that!(started_count(), eq(0), "too soon");
         app.update(&frame(200.0, true));
@@ -408,7 +435,7 @@ mod tests {
 
     #[gtest]
     fn shows_fetched_data_on_the_next_frame() {
-        let mut app = MtaApp::new(capture_fetcher);
+        let mut app = MtaApp::new(capture_fetcher, hold_at_end);
         app.update(&frame(300.0, true));
         expect_that!(
             states(&app),
@@ -432,7 +459,7 @@ mod tests {
 
     #[gtest]
     fn keeps_stale_data_through_a_few_failures_then_shows_no_data() {
-        let mut app = MtaApp::new(capture_fetcher);
+        let mut app = MtaApp::new(capture_fetcher, hold_at_end);
         app.update(&frame(300.0, true));
         let mut source = g_feed_only();
         run_fetcher(&mut source);
@@ -461,7 +488,7 @@ mod tests {
 
     #[gtest]
     fn a_success_resets_the_failure_count() {
-        let mut app = MtaApp::new(capture_fetcher);
+        let mut app = MtaApp::new(capture_fetcher, hold_at_end);
         app.update(&frame(300.0, true));
         let mut failing = FakeSource::default();
         for _ in 0..MAX_STALE_FETCHES {
@@ -477,7 +504,7 @@ mod tests {
 
     #[gtest]
     fn progress_hooks_are_optional() {
-        let mut app = MtaApp::new(capture_fetcher);
+        let mut app = MtaApp::new(capture_fetcher, hold_at_end);
         app.update(&frame(300.0, true));
         run_fetcher(&mut OfflineSource);
         app.update(&frame(16.0, true));
@@ -488,8 +515,22 @@ mod tests {
     }
 
     #[gtest]
+    fn a_scroll_setting_change_waits_for_the_next_station() {
+        SCROLL_SETTING.with(|m| m.set(ScrollMode::HoldAtEnd));
+        let mut app = MtaApp::new(capture_fetcher, scroll_setting);
+        SCROLL_SETTING.with(|m| m.set(ScrollMode::FullLoop));
+
+        app.update(&frame(MIN_STATION_DISPLAY_MS / 2.0, false));
+        expect_that!(app.scroll_mode, eq(ScrollMode::HoldAtEnd), "mid-station");
+
+        app.update(&frame(MIN_STATION_DISPLAY_MS, false));
+        expect_that!(app.current_station().route, eq("G"));
+        expect_that!(app.scroll_mode, eq(ScrollMode::FullLoop));
+    }
+
+    #[gtest]
     fn rotates_through_stations() {
-        let mut app = MtaApp::new(capture_fetcher);
+        let mut app = MtaApp::new(capture_fetcher, hold_at_end);
         expect_that!(app.current_station().route, eq("E"));
         app.update(&frame(MIN_STATION_DISPLAY_MS, false));
         expect_that!(app.current_station().route, eq("G"));
@@ -500,7 +541,7 @@ mod tests {
 
     #[gtest]
     fn waits_for_fresh_data_while_the_fetcher_holds_the_lock() {
-        let mut app = MtaApp::new(capture_fetcher);
+        let mut app = MtaApp::new(capture_fetcher, hold_at_end);
         app.update(&frame(300.0, true));
         run_fetcher(&mut g_feed_only());
 
@@ -515,7 +556,7 @@ mod tests {
 
     #[gtest]
     fn draws_the_current_station() {
-        let app = MtaApp::new(capture_fetcher);
+        let app = MtaApp::new(capture_fetcher, hold_at_end);
         let mut fb = Framebuffer::new();
         app.draw(&mut fb);
         expect_that!(fb.lit_pixels().count(), gt(0));

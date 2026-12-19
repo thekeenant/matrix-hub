@@ -11,6 +11,7 @@ const DEFAULT_CONFIG: DeviceConfig = {
   wifi: { ssid: '', pass: '' },
   brightness: 128,
   minMinutes: 1,
+  marqueeFullLoop: false,
 };
 
 export function App() {
@@ -85,7 +86,7 @@ export function App() {
         title="Display"
         submitLabel="Update Display"
         config={config}
-        fields={['brightness', 'min_minutes']}
+        fields={['brightness', 'min_minutes', 'marquee_full_loop']}
         notify={notify}
       >
         <Field label="Global Brightness (1-255)" id="brightness">
@@ -106,6 +107,21 @@ export function App() {
             onChange={(minMinutes) => update({ minMinutes })}
           />
         </Field>
+        <label class="toggle" htmlFor="marqueeFullLoop">
+          <input
+            id="marqueeFullLoop"
+            type="checkbox"
+            checked={config.marqueeFullLoop ?? false}
+            onChange={(e) => update({ marqueeFullLoop: e.currentTarget.checked })}
+          />
+          <span>
+            Scroll long station names all the way around
+            <small>
+              The name keeps scrolling until it is back where it started, then the next train
+              shows. When off, it stops once the end of the name is visible.
+            </small>
+          </span>
+        </label>
       </SettingsForm>
     </div>
   );

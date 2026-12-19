@@ -16,6 +16,7 @@ fn default_config() -> DeviceConfig {
         }),
         brightness: 50,
         min_minutes: Some(1),
+        marquee_full_loop: None,
         __buffa_unknown_fields: Default::default(),
     }
 }

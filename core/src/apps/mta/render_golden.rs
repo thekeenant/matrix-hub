@@ -3,7 +3,7 @@
 //! layout was last deliberately changed. A mismatch means pixels changed.
 
 use crate::apps::mta::data::{Platform, StationState, Train};
-use crate::apps::mta::render::{ScrollState, render_station};
+use crate::apps::mta::render::{ScrollMode, ScrollState, render_station};
 use crate::buffer::Framebuffer;
 use embedded_graphics::prelude::RgbColor;
 
@@ -184,7 +184,15 @@ pub fn render(
     elapsed_ms: f32,
 ) -> Framebuffer {
     let mut fb = Framebuffer::new();
-    render_station(&mut fb, state, route, &ScrollState { elapsed_ms });
+    render_station(
+        &mut fb,
+        state,
+        route,
+        &ScrollState {
+            elapsed_ms,
+            mode: ScrollMode::HoldAtEnd,
+        },
+    );
     fb
 }
 

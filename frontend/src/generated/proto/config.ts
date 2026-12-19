@@ -27,6 +27,12 @@ export interface DeviceConfig {
   brightness: number;
   /** Minimum minutes before a train arrives to show it */
   minMinutes?: number | undefined;
+  /**
+   * Scroll long destinations all the way around, back to where they
+   * started, before moving on to the next station. Off: scroll until the
+   * end of the name is visible, then hold.
+   */
+  marqueeFullLoop?: boolean | undefined;
 }
 
 /** Request to update the device configuration following AIP-134 */
@@ -116,7 +122,7 @@ export const WifiCredentials: MessageFns<WifiCredentials> = {
 };
 
 function createBaseDeviceConfig(): DeviceConfig {
-  return { wifi: undefined, brightness: 0, minMinutes: undefined };
+  return { wifi: undefined, brightness: 0, minMinutes: undefined, marqueeFullLoop: undefined };
 }
 
 export const DeviceConfig: MessageFns<DeviceConfig> = {
@@ -129,6 +135,9 @@ export const DeviceConfig: MessageFns<DeviceConfig> = {
     }
     if (message.minMinutes !== undefined) {
       writer.uint32(24).uint32(message.minMinutes);
+    }
+    if (message.marqueeFullLoop !== undefined) {
+      writer.uint32(32).bool(message.marqueeFullLoop);
     }
     return writer;
   },
@@ -164,6 +173,14 @@ export const DeviceConfig: MessageFns<DeviceConfig> = {
           message.minMinutes = reader.uint32();
           continue;
         }
+        case 4: {
+          if (tag !== 32) {
+            break;
+          }
+
+          message.marqueeFullLoop = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -182,6 +199,11 @@ export const DeviceConfig: MessageFns<DeviceConfig> = {
         : isSet(object.min_minutes)
         ? globalThis.Number(object.min_minutes)
         : undefined,
+      marqueeFullLoop: isSet(object.marqueeFullLoop)
+        ? globalThis.Boolean(object.marqueeFullLoop)
+        : isSet(object.marquee_full_loop)
+        ? globalThis.Boolean(object.marquee_full_loop)
+        : undefined,
     };
   },
 
@@ -196,6 +218,9 @@ export const DeviceConfig: MessageFns<DeviceConfig> = {
     if (message.minMinutes !== undefined) {
       obj.minMinutes = Math.round(message.minMinutes);
     }
+    if (message.marqueeFullLoop !== undefined) {
+      obj.marqueeFullLoop = message.marqueeFullLoop;
+    }
     return obj;
   },
 
@@ -209,6 +234,7 @@ export const DeviceConfig: MessageFns<DeviceConfig> = {
       : undefined;
     message.brightness = object.brightness ?? 0;
     message.minMinutes = object.minMinutes ?? undefined;
+    message.marqueeFullLoop = object.marqueeFullLoop ?? undefined;
     return message;
   },
 };

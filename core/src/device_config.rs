@@ -28,6 +28,7 @@ pub fn merge_loaded(
         wifi,
         brightness,
         min_minutes,
+        marquee_full_loop,
         __buffa_unknown_fields: _,
     } = loaded;
 
@@ -42,6 +43,9 @@ pub fn merge_loaded(
     }
     if let Some(m) = min_minutes {
         config.min_minutes = Some(m.min(MAX_MIN_MINUTES));
+    }
+    if marquee_full_loop.is_some() {
+        config.marquee_full_loop = marquee_full_loop;
     }
     config
 }
@@ -85,6 +89,7 @@ pub struct ConfigUpdate {
     wifi: bool,
     brightness: bool,
     min_minutes: bool,
+    marquee_full_loop: bool,
 }
 
 impl ConfigUpdate {
@@ -104,6 +109,7 @@ impl ConfigUpdate {
             wifi: wants("wifi"),
             brightness: wants("brightness"),
             min_minutes: wants("min_minutes"),
+            marquee_full_loop: wants("marquee_full_loop"),
             values,
         };
 
@@ -138,6 +144,9 @@ impl ConfigUpdate {
             config.min_minutes =
                 self.values.min_minutes.map(|m| m.min(MAX_MIN_MINUTES));
         }
+        if self.marquee_full_loop {
+            config.marquee_full_loop = self.values.marquee_full_loop;
+        }
     }
 }
 
@@ -156,6 +165,7 @@ mod tests {
             wifi: credentials(ssid.into(), pass.into()),
             brightness,
             min_minutes,
+            marquee_full_loop: None,
             __buffa_unknown_fields: Default::default(),
         }
     }
@@ -201,6 +211,41 @@ mod tests {
         let merged = merge_loaded(config("", "", 999, Some(500)), defaults());
         expect_that!(merged.brightness, eq(255));
         expect_that!(merged.min_minutes, some(eq(MAX_MIN_MINUTES)));
+    }
+
+    #[gtest]
+    fn merge_keeps_a_stored_marquee_setting() {
+        let stored = DeviceConfig {
+            marquee_full_loop: Some(true),
+            ..config("", "", 0, None)
+        };
+        expect_that!(
+            merge_loaded(stored, defaults()).marquee_full_loop,
+            some(eq(true))
+        );
+        expect_that!(
+            merge_loaded(config("", "", 0, None), defaults()).marquee_full_loop,
+            none()
+        );
+    }
+
+    #[gtest]
+    fn update_turns_the_marquee_loop_on_and_off() -> googletest::Result<()> {
+        let mut current = defaults();
+        for wanted in [true, false] {
+            let values = DeviceConfig {
+                marquee_full_loop: Some(wanted),
+                ..config("", "", 0, None)
+            };
+            let body = encode(Some(values), &["marquee_full_loop"]);
+            ConfigUpdate::parse(&body)
+                .or_fail()?
+                .or_fail()?
+                .apply(&mut current);
+            expect_that!(current.marquee_full_loop, some(eq(wanted)));
+        }
+        expect_that!(current.brightness, eq(50), "other fields untouched");
+        Ok(())
     }
 
     #[gtest]

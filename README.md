@@ -59,20 +59,37 @@ Matrix Hub is a Rust-based, dual-core embedded application designed for the ESP3
 - `frontend/`: Preact/Vite web app for device configuration.
 - `proto/`: Protocol Buffer definitions for data exchange.
 - `components/`: ESP-IDF native components (e.g., HUB75 wrapper).
-- `scripts/`: Host-side tools for monitoring the device and decoding coredumps.
+- `xtask/`: Repo tooling in Rust (`cargo xtask <command>`): build, deploy over WiFi, flash over USB, monitor a device, decode coredumps.
+- `Dockerfile`, `compose.yml`: The pinned build environment, so one Docker command builds and deploys on any machine.
 - `partitions.csv`: Flash layout (app, NVS, and a coredump partition).
 
 ## Building and Running
 
-1. **Configure**: copy `.env.example` to `.env` and set the default WiFi and setup-AP credentials (compiled in; WiFi can be changed later from the web UI).
+First, copy `.env.example` to `.env` and fill it in: the default WiFi network, the setup access point, the OTA password and the device's IP. These are compiled into the firmware (WiFi can be changed later from the web UI), and `.env` stays out of git.
 
-2. **Install frontend dependencies** (once): `cd frontend && npm install`. The frontend is built automatically by `build.rs` and embedded in the firmware.
+### With Docker (any machine)
 
-3. **Build and flash** (needs the Rust ESP toolchain, e.g. via `espup`):
-   ```bash
-   cargo run --release
-   ```
-   This flashes with `partitions.csv` and opens a serial monitor. On WSL, forward the board's USB port from Windows first with [`usbipd`](https://github.com/dorssel/usbipd-win) (`usbipd attach --wsl --busid <id>`).
+The only thing you need installed is Docker. From the repo root:
+
+```bash
+docker compose run --rm xtask
+```
+
+That builds the web UI and the firmware, then updates the device over WiFi. The first run builds the image and downloads ESP-IDF into a cache volume, which takes a while; later runs only rebuild what changed. Other commands take the same form, e.g. `docker compose run --rm xtask build` or `docker compose run --rm xtask monitor`.
+
+The container writes build output into the checkout as uid 1000. On Linux, if your user has a different uid, build natively instead.
+
+### Natively
+
+Install the Rust ESP toolchain ([`espup`](https://github.com/esp-rs/espup)), `ldproxy` and `espflash`, plus Node and `protoc`, then:
+
+```bash
+cargo xtask build       # web UI + firmware
+cargo xtask deploy      # build, then update the device over WiFi
+cargo run --release     # build, then flash a board over USB
+```
+
+The device installs a WiFi update into its spare slot and restarts into it; if the new firmware doesn't come up healthy (WiFi + 60s running), it rolls back on its own. USB flashing writes the bootloader, partition table and app. On WSL, forward the board's USB port from Windows first with [`usbipd`](https://github.com/dorssel/usbipd-win) (`usbipd attach --wsl --busid <id>`).
 
 ## Testing
 
@@ -100,13 +117,13 @@ Host tools:
 ```bash
 # Log health every 30s (e.g. overnight); flags stalls and reboots, and downloads
 # any coredump alongside the firmware ELF it belongs to
-python3 scripts/monitor.py <device-ip> --elf <flashed-firmware.elf>
+cargo xtask monitor [device-ip] --elf <flashed-firmware.elf>
 
 # Per-task backtraces from a coredump (installs the Xtensa GDB on first use)
-scripts/decode-coredump.sh <coredump.bin> <firmware.elf>
+cargo xtask decode-coredump <coredump.bin> <firmware.elf>
 ```
 
-Keep a copy of the ELF you flash (`target/xtensa-esp32s3-espidf/release/matrix-hub`): a coredump can only be decoded against the exact build that produced it.
+A coredump can only be decoded against the exact build that produced it, so `deploy` and `flash-usb` keep a copy of every ELF they flash in `logs/firmware-<version>.elf`.
 
 ## License
 

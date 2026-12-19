@@ -127,7 +127,7 @@ pub fn start_server(
     })?;
 
     // Over-the-air firmware update: the raw app image as the body, with
-    // `Authorization: Bearer <OTA_PASSWORD>` (see scripts/ota.sh)
+    // `Authorization: Bearer <OTA_PASSWORD>` (see `cargo xtask deploy`)
     server.fn_handler("/api/ota", Method::Post, |mut request| {
         if !crate::ota::authorized(request.header("Authorization")) {
             request
@@ -177,7 +177,7 @@ pub fn start_server(
     })?;
 
     // Diagnostics: raw coredump image from flash (decode with
-    // scripts/decode-coredump.sh). 404 if there is none.
+    // `cargo xtask decode-coredump`). 404 if there is none.
     server.fn_handler("/api/coredump", Method::Get, |request| {
         let Some((addr, size)) = crate::platform::coredump::location() else {
             request

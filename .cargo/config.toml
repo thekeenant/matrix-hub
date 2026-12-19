@@ -3,8 +3,12 @@ target = "xtensa-esp32s3-espidf"
 
 [target.'cfg(target_os = "espidf")']
 linker = "ldproxy"
-runner = "scripts/flash-usb.sh"
+runner = "cargo xtask flash-usb"
 rustflags = [ "--cfg",  "espidf_time64"]
+
+[alias]
+# Repo tooling for the machine it runs on (not the ESP32), see xtask/
+xtask = ["run", "-q", "--manifest-path", "xtask/Cargo.toml", "--target", "host-tuple", "--config", "unstable.build-std=[]", "--"]
 
 [unstable]
 build-std = ["std", "panic_abort"]

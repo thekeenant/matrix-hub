@@ -1,0 +1,28 @@
+# One command, any machine with Docker:
+#
+#   docker compose run --rm xtask              # build and deploy over WiFi
+#   docker compose run --rm xtask build        # just build
+#   docker compose run --rm xtask monitor      # watch the device's health
+#
+# Arguments are `cargo xtask` commands (see xtask/). The first run builds
+# the image and downloads ESP-IDF into a cache volume, which takes a while;
+# later runs only rebuild what changed.
+services:
+  xtask:
+    build: .
+    image: matrix-hub-build
+    volumes:
+      - .:/work
+      # Build caches, kept out of the repo checkout
+      - target:/work/target
+      - embuild:/work/.embuild
+      - node-modules:/work/frontend/node_modules
+      - xtask-target:/work/xtask/target
+      - cargo-registry:/usr/local/cargo/registry
+
+volumes:
+  target:
+  embuild:
+  node-modules:
+  xtask-target:
+  cargo-registry:

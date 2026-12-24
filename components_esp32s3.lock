@@ -1,4 +1,14 @@
 dependencies:
+  espressif/mdns:
+    component_hash: 3ec0af5f6bce310512e90f482388d21cc7c0e99668172d2f895356165fc6f7c5
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.8.2
   hub75:
     component_hash: 6e7613a5e6f7b1eba9dad2415371f0453dca2ce4da173b59537ad6f36ca7bea5
     dependencies:
@@ -20,7 +30,8 @@ dependencies:
       type: idf
     version: 5.5.3
 direct_dependencies:
+- espressif/mdns
 - hub75
-manifest_hash: ccbba28fac2cd6d3d94af214221cecf4c0b3dfd88e1b66c10cb0d073fc09abf2
+manifest_hash: 45fa1ac240a5c61507a03cf30d1ceb91a2e7360672538d82c5f11ab088686f68
 target: esp32s3
 version: 2.0.0

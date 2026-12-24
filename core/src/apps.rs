@@ -1,10 +1,13 @@
 pub mod manager;
+pub mod message;
 pub mod mta;
 pub mod particles;
+pub mod picture;
 pub mod plasma;
 pub mod settings;
 
 use crate::buffer::Framebuffer;
+use crate::control::Pin;
 use crate::input::Accel;
 use crate::net::NetworkStatus;
 
@@ -25,4 +28,8 @@ pub trait App {
 
     /// Draw the current state into a cleared framebuffer.
     fn draw(&self, fb: &mut Framebuffer);
+
+    /// Hold still on one screen, or go back to rotating. Only the trains
+    /// app has screens to pick from.
+    fn pin(&mut self, _pin: Option<Pin>) {}
 }

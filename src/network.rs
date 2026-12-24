@@ -1,3 +1,5 @@
+pub mod control;
+pub mod discovery;
 pub mod dns;
 pub mod http;
 pub mod server;

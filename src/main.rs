@@ -13,8 +13,8 @@ use esp_idf_svc::hal::i2c::{I2cConfig, I2cDriver};
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::hal::units::FromValueType;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
-use log::info;
-use std::sync::mpsc;
+use log::{info, warn};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 mod config;
@@ -28,9 +28,10 @@ mod platform;
 mod storage;
 mod task;
 
-use matrix_hub_core::apps::manager::AppManager;
+use matrix_hub_core::apps::manager::{AppFactory, AppManager};
 use matrix_hub_core::apps::{self as apps, Frame};
 use matrix_hub_core::buffer::{self as buffer, FrameProducer};
+use matrix_hub_core::control::{AppId, Command, StatusBoard};
 use matrix_hub_core::util::Interval;
 
 use diag::{Crumb, Stage};
@@ -73,8 +74,18 @@ fn main() -> Result<()> {
     let mut wifi = WifiManager::start(peripherals.modem, sysloop, nvs)?;
     let (credentials_tx, credentials_rx) = mpsc::channel();
     network::dns::start_dns_server();
-    let _http_server = network::server::start_server(credentials_tx)
-        .context("Failed to start HTTP server")?;
+    let (commands_tx, commands_rx) = mpsc::channel();
+    let status = Arc::new(StatusBoard::default());
+    let _http_server = network::server::start_server(
+        credentials_tx,
+        commands_tx,
+        Arc::clone(&status),
+    )
+    .context("Failed to start HTTP server")?;
+    // Only a convenience: the sign works without being found by name
+    let _mdns = network::discovery::announce()
+        .inspect_err(|e| warn!("mdns: {e:#}"))
+        .ok();
 
     let pins = peripherals.pins;
     let i2c = I2cDriver::new(
@@ -94,17 +105,7 @@ fn main() -> Result<()> {
     // Preempt background network tasks
     platform::set_current_task_priority(MAIN_TASK_PRIORITY);
 
-    let mut apps = AppManager::new(vec![
-        || {
-            Box::new(apps::mta::MtaApp::new(
-                mta::start_fetching,
-                mta::scroll_mode,
-            ))
-        },
-        || Box::new(apps::plasma::PlasmaApp::new()),
-        || Box::new(apps::particles::ParticleApp::new()),
-        || Box::new(apps::settings::SettingsApp::new(config::AP_SSID)),
-    ]);
+    let mut apps = AppManager::new(app_list());
 
     info!("Main loop started on {:?}", esp_idf_svc::hal::cpu::core());
 
@@ -137,6 +138,15 @@ fn main() -> Result<()> {
             wifi.check();
             ota_health.tick(diag::uptime_s(), wifi.status().is_connected());
         }
+        for command in commands_rx.try_iter() {
+            match command {
+                Command::Show { show, seconds } => apps.show(show, seconds),
+                Command::Normal => apps.back_to_normal(),
+                // Already saved by the server; the display reads it itself
+                Command::Brightness(_) => {}
+            }
+        }
+        status.publish(apps.showing());
 
         // Real elapsed time, capped so a long stall (e.g. a WiFi reconfigure)
         // doesn't make animations jump
@@ -156,6 +166,25 @@ fn main() -> Result<()> {
         diag::MAIN.enter(Stage::Sleep);
         std::thread::sleep(FRAME_PERIOD.saturating_sub(now.elapsed()));
     }
+}
+
+/// The apps, in the order the buttons go through them.
+fn app_list() -> Vec<(AppId, AppFactory)> {
+    vec![
+        (AppId::Trains, || {
+            Box::new(apps::mta::MtaApp::new(
+                mta::start_fetching,
+                mta::scroll_mode,
+            ))
+        }),
+        (AppId::Plasma, || Box::new(apps::plasma::PlasmaApp::new())),
+        (AppId::Particles, || {
+            Box::new(apps::particles::ParticleApp::new())
+        }),
+        (AppId::Settings, || {
+            Box::new(apps::settings::SettingsApp::new(config::AP_SSID))
+        }),
+    ]
 }
 
 /// Draw the current frame into a free buffer and hand it to the display.

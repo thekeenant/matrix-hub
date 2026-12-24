@@ -48,12 +48,13 @@ Matrix Hub is a Rust-based, dual-core embedded application designed for the ESP3
 - `core/`: Hardware-independent, host-tested logic (see [Testing](#testing)).
   - `core/src/apps/`: The apps (MTA, Plasma, Particles, Settings) and the `AppManager`.
   - `core/src/apps/mta/`: GTFS-RT feed parsing, routes, arrival-board rendering, and the weather screen (`weather/`).
+  - `core/src/control.rs`: The remote control commands (see [Remote Control](#remote-control)).
   - `core/src/buffer.rs`, `input.rs`, `net/`, `device_config.rs`: Framebuffer pool, gesture/debounce logic, DNS replies and HTTP body handling, config validation.
 - `src/`: The firmware: hardware glue around `core`.
   - `src/platform.rs`: Safe wrappers around ESP-IDF APIs (the only home of raw FFI).
   - `src/display.rs`: HUB75 driver binding and the display thread.
   - `src/input.rs`: Button and accelerometer drivers.
-  - `src/network/`: WiFi manager, captive-portal DNS server, HTTP client and server.
+  - `src/network/`: WiFi manager, captive-portal DNS server, mDNS announcement, HTTP client and server.
   - `src/mta.rs`: Feed and forecast downloads for the MTA app.
   - `src/diag.rs`: Runtime diagnostics (watchdog, breadcrumbs, coredumps, `/api/debug`).
 - `frontend/`: Preact/Vite web app for device configuration.
@@ -90,6 +91,24 @@ cargo run --release     # build, then flash a board over USB
 ```
 
 The device installs a WiFi update into its spare slot and restarts into it; if the new firmware doesn't come up healthy (WiFi + 60s running), it rolls back on its own. USB flashing writes the bootloader, partition table and app. On WSL, forward the board's USB port from Windows first with [`usbipd`](https://github.com/dorssel/usbipd-win) (`usbipd attach --wsl --busid <id>`).
+
+## Remote Control
+
+Other programs can choose what the sign shows. It answers at `http://matrix-hub.local` and announces itself over mDNS as `_matrix-hub._tcp`. Requests that change something need `Authorization: Bearer <CONTROL_TOKEN>` (from `.env`; empty turns them off).
+
+- **`GET /api/control`**: what is showing, the brightness, and the names of every screen.
+- **`POST /api/control`** with one JSON command:
+
+  ```json
+  {"action": "screen", "name": "weather", "seconds": 60}
+  {"action": "message", "text": "Dinner's ready", "color": "#ffaa00", "seconds": 600}
+  {"action": "brightness", "level": 50}
+  {"action": "normal"}
+  ```
+
+- **`POST /api/picture?seconds=60&frame_ms=200`** with 1 to 24 raw frames of 128x32 RGB bytes.
+
+Without `seconds`, a screen, message or picture stays until the next request. Either button goes back to normal.
 
 ## Testing
 

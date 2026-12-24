@@ -1,9 +1,10 @@
-//! Owns the active app, switches between apps, and draws the navigation
-//! overlays (swipe flash and tilt arrow) on top of it.
+//! Owns the active app, switches between apps, shows what remote requests ask
+//! for on top, and draws the navigation overlays (swipe flash and tilt arrow).
 
 use crate::apps::{App, Frame};
 use crate::buffer::Framebuffer;
 use crate::config::{HEIGHT, WIDTH};
+use crate::control::{AppId, Show, Showing};
 use crate::input::InputEvent;
 use embedded_graphics::pixelcolor::Rgb888;
 use embedded_graphics::prelude::*;
@@ -25,10 +26,21 @@ enum Direction {
     Right,
 }
 
+/// Something a remote request put on screen.
+struct Requested {
+    name: &'static str,
+    /// Drawn instead of the active app, which keeps running underneath.
+    /// `None` when the active app itself is held on one of its screens.
+    app: Option<Box<dyn App>>,
+    /// Time left on screen, or `None` to stay until told otherwise
+    remaining_ms: Option<f32>,
+}
+
 pub struct AppManager {
-    factories: Vec<AppFactory>,
+    apps: Vec<(AppId, AppFactory)>,
     current: usize,
     active: Box<dyn App>,
+    requested: Option<Requested>,
     /// Remaining time of the edge flash, and which edge it's on
     transition_ms: f32,
     transition_edge: Direction,
@@ -40,14 +52,15 @@ pub struct AppManager {
 }
 
 impl AppManager {
-    /// `factories` construct each app; the first is shown initially.
-    pub fn new(factories: Vec<AppFactory>) -> Self {
-        assert!(!factories.is_empty(), "Must provide at least one app");
-        let active = factories[0]();
+    /// Each app comes with how to construct it; the first is shown initially.
+    pub fn new(apps: Vec<(AppId, AppFactory)>) -> Self {
+        assert!(!apps.is_empty(), "Must provide at least one app");
+        let active = apps[0].1();
         Self {
-            factories,
+            apps,
             current: 0,
             active,
+            requested: None,
             transition_ms: 0.0,
             transition_edge: Direction::Right,
             tilt: 0.0,
@@ -58,7 +71,12 @@ impl AppManager {
     }
 
     pub fn handle(&mut self, event: InputEvent) {
-        let count = self.factories.len();
+        let count = self.apps.len();
+        // Moving on from a requested screen means going back to normal
+        if self.requested.is_some() && !matches!(event, InputEvent::Tilt(_)) {
+            self.back_to_normal();
+            return;
+        }
         match event {
             InputEvent::Next => {
                 self.switch_to((self.current + 1) % count, Direction::Right);
@@ -78,16 +96,87 @@ impl AppManager {
         self.current = index;
         // Drop the old app first so its resources (e.g. a fetch task) are
         // released before the new one is built
-        self.active = (self.factories[index])();
+        self.active = (self.apps[index].1)();
         self.transition_ms = TRANSITION_MS;
         self.transition_edge = edge;
         self.tilt = 0.0;
         info!("Switched to app index {index}");
     }
 
+    /// Put something on screen for `seconds`, or until told otherwise. It
+    /// replaces anything requested before.
+    pub fn show(&mut self, show: Show, seconds: Option<u32>) {
+        self.back_to_normal();
+        let name = show.name();
+        let app = match show {
+            Show::Message(message) => Some(Box::new(message) as Box<dyn App>),
+            Show::Picture(picture) => Some(Box::new(picture) as Box<dyn App>),
+            Show::App(id) => self.build_unless_active(id),
+            Show::Pinned(pin) => {
+                let mut trains = self.build_unless_active(AppId::Trains);
+                trains.as_mut().unwrap_or(&mut self.active).pin(Some(pin));
+                trains
+            }
+        };
+        self.requested = Some(Requested {
+            name,
+            app,
+            remaining_ms: seconds.map(|s| s as f32 * 1000.0),
+        });
+        info!("Showing {name} on request");
+    }
+
+    /// Two copies of an app never run at once: they would fetch twice.
+    fn build_unless_active(&self, id: AppId) -> Option<Box<dyn App>> {
+        self.apps
+            .iter()
+            .enumerate()
+            .find(|(index, (app, _))| *app == id && *index != self.current)
+            .map(|(_, (_, build))| build())
+    }
+
+    /// Drop anything requested and carry on with the active app.
+    pub fn back_to_normal(&mut self) {
+        if self.requested.take().is_some_and(|r| r.app.is_none()) {
+            self.active.pin(None);
+        }
+    }
+
+    pub fn showing(&self) -> Showing {
+        self.requested.as_ref().map_or_else(
+            || Showing {
+                showing: self.apps[self.current].0.name(),
+                ..Showing::default()
+            },
+            |requested| Showing {
+                showing: requested.name,
+                requested: true,
+                seconds_left: requested
+                    .remaining_ms
+                    .map(|ms| (ms / 1000.0).ceil() as u32),
+            },
+        )
+    }
+
+    fn update_requested(&mut self, frame: &Frame) {
+        let Some(requested) = &mut self.requested else {
+            return;
+        };
+        if let Some(app) = &mut requested.app {
+            app.update(frame);
+        }
+        if let Some(remaining_ms) = &mut requested.remaining_ms {
+            *remaining_ms -= frame.dt_ms;
+            if *remaining_ms <= 0.0 {
+                self.back_to_normal();
+            }
+        }
+    }
+
     pub fn update(&mut self, frame: &Frame) {
         let dt = frame.dt_ms;
         self.active.update(frame);
+        self.update_requested(frame);
         self.transition_ms = (self.transition_ms - dt).max(0.0);
         self.time_ms += dt;
 
@@ -108,7 +197,8 @@ impl AppManager {
     }
 
     pub fn draw(&self, fb: &mut Framebuffer) {
-        self.active.draw(fb);
+        let requested = self.requested.as_ref().and_then(|r| r.app.as_ref());
+        requested.unwrap_or(&self.active).draw(fb);
         if self.transition_ms > 0.0 {
             self.draw_transition(fb);
         }
@@ -180,6 +270,9 @@ impl AppManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::apps::message::Message;
+    use crate::apps::picture::{FRAME_BYTES, Picture};
+    use crate::control::Pin;
     use crate::input::Accel;
     use crate::net::NetworkStatus;
     use googletest::prelude::*;
@@ -190,7 +283,8 @@ mod tests {
         static LAST_DT: Cell<f32> = const { Cell::new(0.0) };
     }
 
-    /// Lights one pixel at (id, 0), so tests can tell which app is active.
+    /// Lights one pixel at (id, 0), so tests can tell which app is active;
+    /// at (id + 1, 0) while pinned.
     struct Marker(u32);
 
     impl App for Marker {
@@ -200,6 +294,9 @@ mod tests {
         fn draw(&self, fb: &mut Framebuffer) {
             fb.pixels[Framebuffer::index(self.0, 0)] = Rgb888::WHITE;
         }
+        fn pin(&mut self, pin: Option<Pin>) {
+            self.0 = self.0 / 10 * 10 + u32::from(pin.is_some());
+        }
     }
 
     fn marker<const ID: u32>() -> Box<dyn App> {
@@ -208,7 +305,11 @@ mod tests {
     }
 
     fn manager() -> AppManager {
-        AppManager::new(vec![marker::<10>, marker::<20>, marker::<30>])
+        AppManager::new(vec![
+            (AppId::Trains, marker::<10>),
+            (AppId::Plasma, marker::<20>),
+            (AppId::Settings, marker::<30>),
+        ])
     }
 
     fn frame(dt_ms: f32) -> Frame {
@@ -246,6 +347,91 @@ mod tests {
         let before = BUILT.get();
         apps.handle(InputEvent::Next);
         expect_that!(BUILT.get(), eq(before + 1));
+    }
+
+    #[gtest]
+    fn a_requested_screen_leaves_by_itself() {
+        let mut apps = manager();
+        apps.show(Show::App(AppId::Plasma), Some(5));
+        expect_that!(active(&mut apps), eq(20));
+        expect_that!(
+            apps.showing(),
+            eq(&Showing {
+                showing: "plasma",
+                requested: true,
+                seconds_left: Some(4),
+            })
+        );
+        apps.update(&frame(4000.0));
+        expect_that!(active(&mut apps), eq(10));
+        expect_that!(
+            apps.showing(),
+            eq(&Showing {
+                showing: "trains",
+                requested: false,
+                seconds_left: None,
+            })
+        );
+    }
+
+    #[gtest]
+    fn a_requested_screen_can_stay_until_told_otherwise() {
+        let mut apps = manager();
+        apps.show(Show::App(AppId::Plasma), None);
+        apps.update(&frame(1e9));
+        expect_that!(active(&mut apps), eq(20));
+        expect_that!(apps.showing().seconds_left, none());
+        apps.back_to_normal();
+        expect_that!(active(&mut apps), eq(10));
+    }
+
+    #[gtest]
+    fn a_button_dismisses_a_requested_screen_but_tilting_does_not() {
+        let mut apps = manager();
+        apps.show(Show::App(AppId::Plasma), None);
+        apps.handle(InputEvent::Tilt(0.1));
+        expect_that!(active(&mut apps), eq(20));
+        apps.handle(InputEvent::Next);
+        expect_that!(active(&mut apps), eq(10), "back, not onward");
+        apps.handle(InputEvent::Next);
+        expect_that!(active(&mut apps), eq(20));
+    }
+
+    #[gtest]
+    fn pins_the_trains_app_in_place_when_it_is_active() {
+        let mut apps = manager();
+        let before = BUILT.get();
+        apps.show(Show::Pinned(Pin::Weather), None);
+        expect_that!(active(&mut apps), eq(11), "pinned");
+        expect_that!(BUILT.get(), eq(before), "no second copy");
+        expect_that!(apps.showing().showing, eq("weather"));
+        apps.show(Show::App(AppId::Trains), None);
+        expect_that!(active(&mut apps), eq(10), "rotating again");
+    }
+
+    #[gtest]
+    fn borrows_the_trains_app_when_another_is_active() {
+        let mut apps = manager();
+        apps.handle(InputEvent::Next);
+        apps.show(Show::Pinned(Pin::Route("G")), None);
+        expect_that!(active(&mut apps), eq(11));
+        expect_that!(apps.showing().showing, eq("G"));
+        apps.back_to_normal();
+        expect_that!(active(&mut apps), eq(20));
+    }
+
+    #[gtest]
+    fn shows_messages_and_pictures() {
+        let mut apps = manager();
+        let message = Message::new("hi", Rgb888::RED);
+        apps.show(Show::Message(message), Some(60));
+        expect_that!(active(&mut apps), eq(u32::MAX), "covers the app");
+        expect_that!(apps.showing().showing, eq("message"));
+
+        let picture = Picture::new(vec![255; FRAME_BYTES], 100).unwrap();
+        apps.show(Show::Picture(picture), Some(60));
+        expect_that!(active(&mut apps), eq(0));
+        expect_that!(apps.showing().showing, eq("picture"));
     }
 
     #[gtest]

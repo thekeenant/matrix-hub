@@ -1,9 +1,11 @@
-//! Shows a picture someone sent: one frame, or a short loop.
+//! Shows a picture someone sent: one frame, or a short loop. The latest one
+//! stays in the rotation as an app of its own.
 
 use crate::apps::{App, Frame};
 use crate::buffer::Framebuffer;
 use anyhow::{Result, ensure};
 use embedded_graphics::pixelcolor::Rgb888;
+use std::sync::Arc;
 
 /// One full screen of red, green, blue bytes, row by row
 pub const FRAME_BYTES: usize = Framebuffer::LEN * 3;
@@ -12,10 +14,11 @@ pub const MAX_FRAMES: usize = 24;
 pub const MAX_BYTES: usize = FRAME_BYTES * MAX_FRAMES;
 const FRAME_MS: std::ops::RangeInclusive<u32> = 50..=60_000;
 
-#[derive(Debug)]
+/// Clones share the pixels.
+#[derive(Clone, Debug)]
 pub struct Picture {
     /// Whole frames, back to back
-    pixels: Vec<u8>,
+    pixels: Arc<Vec<u8>>,
     frame_ms: f32,
     elapsed_ms: f32,
 }
@@ -36,7 +39,7 @@ impl Picture {
             FRAME_MS.end()
         );
         Ok(Self {
-            pixels,
+            pixels: Arc::new(pixels),
             frame_ms: frame_ms as f32,
             elapsed_ms: 0.0,
         })

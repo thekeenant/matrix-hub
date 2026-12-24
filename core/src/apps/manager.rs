@@ -1,10 +1,11 @@
 //! Owns the active app, switches between apps, shows what remote requests ask
-//! for on top, and draws the navigation overlays (swipe flash and tilt arrow).
+//! for, and draws the navigation overlays (swipe flash and tilt arrow).
 
+use crate::apps::picture::Picture;
 use crate::apps::{App, Frame};
 use crate::buffer::Framebuffer;
 use crate::config::{HEIGHT, WIDTH};
-use crate::control::{AppId, Show, Showing};
+use crate::control::{AppId, PICTURE, Show, Showing};
 use crate::input::InputEvent;
 use embedded_graphics::pixelcolor::Rgb888;
 use embedded_graphics::prelude::*;
@@ -38,8 +39,16 @@ struct Requested {
 
 pub struct AppManager {
     apps: Vec<(AppId, AppFactory)>,
+    /// The latest picture someone sent: one more app, after the others. It
+    /// stays after its time is up, to go back to.
+    picture: Option<Picture>,
+    /// An index into `apps`, or `apps.len()` for the picture
     current: usize,
     active: Box<dyn App>,
+    /// The app to go back to from the picture
+    before_picture: usize,
+    /// Time left on the picture, or `None` to stay on it
+    picture_ms: Option<f32>,
     requested: Option<Requested>,
     /// Remaining time of the edge flash, and which edge it's on
     transition_ms: f32,
@@ -58,8 +67,11 @@ impl AppManager {
         let active = apps[0].1();
         Self {
             apps,
+            picture: None,
             current: 0,
             active,
+            before_picture: 0,
+            picture_ms: None,
             requested: None,
             transition_ms: 0.0,
             transition_edge: Direction::Right,
@@ -71,10 +83,10 @@ impl AppManager {
     }
 
     pub fn handle(&mut self, event: InputEvent) {
-        let count = self.apps.len();
-        // Moving on from a requested screen means going back to normal
+        let count = self.apps.len() + usize::from(self.picture.is_some());
+        // Moving on from a requested screen uncovers the app under it
         if self.requested.is_some() && !matches!(event, InputEvent::Tilt(_)) {
-            self.back_to_normal();
+            self.dismiss_requested();
             return;
         }
         match event {
@@ -93,24 +105,45 @@ impl AppManager {
     }
 
     fn switch_to(&mut self, index: usize, edge: Direction) {
-        self.current = index;
-        // Drop the old app first so its resources (e.g. a fetch task) are
-        // released before the new one is built
-        self.active = (self.apps[index].1)();
+        self.activate(index, None);
         self.transition_ms = TRANSITION_MS;
         self.transition_edge = edge;
         self.tilt = 0.0;
+    }
+
+    /// Make an app the active one. `picture_ms` is how long to stay if it is
+    /// the picture. Nothing happens if there is no picture yet.
+    fn activate(&mut self, index: usize, picture_ms: Option<f32>) {
+        let picture = || Some(Box::new(self.picture.clone()?) as Box<dyn App>);
+        let app = self.apps.get(index).map(|(_, build)| build());
+        let Some(app) = app.or_else(picture) else {
+            return;
+        };
+        if self.current < self.apps.len() {
+            self.before_picture = self.current;
+        }
+        self.active = app;
+        self.current = index;
+        self.picture_ms = picture_ms;
         info!("Switched to app index {index}");
     }
 
     /// Put something on screen for `seconds`, or until told otherwise. It
     /// replaces anything requested before.
     pub fn show(&mut self, show: Show, seconds: Option<u32>) {
-        self.back_to_normal();
+        self.dismiss_requested();
         let name = show.name();
+        let duration_ms = seconds.map(|s| s as f32 * 1000.0);
+        info!("Showing {name} on request");
         let app = match show {
             Show::Message(message) => Some(Box::new(message) as Box<dyn App>),
-            Show::Picture(picture) => Some(Box::new(picture) as Box<dyn App>),
+            Show::Picture(picture) => {
+                self.picture = Some(picture);
+                return self.activate(self.apps.len(), duration_ms);
+            }
+            Show::LatestPicture => {
+                return self.activate(self.apps.len(), duration_ms);
+            }
             Show::App(id) => self.build_unless_active(id),
             Show::Pinned(pin) => {
                 let mut trains = self.build_unless_active(AppId::Trains);
@@ -121,9 +154,8 @@ impl AppManager {
         self.requested = Some(Requested {
             name,
             app,
-            remaining_ms: seconds.map(|s| s as f32 * 1000.0),
+            remaining_ms: duration_ms,
         });
-        info!("Showing {name} on request");
     }
 
     /// Two copies of an app never run at once: they would fetch twice.
@@ -135,32 +167,39 @@ impl AppManager {
             .map(|(_, (_, build))| build())
     }
 
-    /// Drop anything requested and carry on with the active app.
+    /// Drop anything requested, and leave the picture if it is on.
     pub fn back_to_normal(&mut self) {
+        self.dismiss_requested();
+        if self.current == self.apps.len() {
+            self.activate(self.before_picture, None);
+        }
+    }
+
+    fn dismiss_requested(&mut self) {
         if self.requested.take().is_some_and(|r| r.app.is_none()) {
             self.active.pin(None);
         }
     }
 
     pub fn showing(&self) -> Showing {
-        self.requested.as_ref().map_or_else(
-            || Showing {
-                showing: self.apps[self.current].0.name(),
-                ..Showing::default()
+        let (showing, remaining_ms) = self.requested.as_ref().map_or_else(
+            || {
+                let app = self.apps.get(self.current);
+                (app.map_or(PICTURE, |(id, _)| id.name()), self.picture_ms)
             },
-            |requested| Showing {
-                showing: requested.name,
-                requested: true,
-                seconds_left: requested
-                    .remaining_ms
-                    .map(|ms| (ms / 1000.0).ceil() as u32),
-            },
-        )
+            |requested| (requested.name, requested.remaining_ms),
+        );
+        Showing {
+            showing,
+            requested: self.requested.is_some(),
+            seconds_left: remaining_ms.map(|ms| (ms / 1000.0).ceil() as u32),
+            has_picture: self.picture.is_some(),
+        }
     }
 
     fn update_requested(&mut self, frame: &Frame) {
         let Some(requested) = &mut self.requested else {
-            return;
+            return self.count_down_picture(frame.dt_ms);
         };
         if let Some(app) = &mut requested.app {
             app.update(frame);
@@ -168,8 +207,16 @@ impl AppManager {
         if let Some(remaining_ms) = &mut requested.remaining_ms {
             *remaining_ms -= frame.dt_ms;
             if *remaining_ms <= 0.0 {
-                self.back_to_normal();
+                self.dismiss_requested();
             }
+        }
+    }
+
+    /// The picture's time only runs while it can be seen.
+    fn count_down_picture(&mut self, dt_ms: f32) {
+        self.picture_ms = self.picture_ms.map(|ms| ms - dt_ms);
+        if self.picture_ms.is_some_and(|ms| ms <= 0.0) {
+            self.back_to_normal();
         }
     }
 
@@ -360,6 +407,7 @@ mod tests {
                 showing: "plasma",
                 requested: true,
                 seconds_left: Some(4),
+                has_picture: false,
             })
         );
         apps.update(&frame(4000.0));
@@ -370,6 +418,7 @@ mod tests {
                 showing: "trains",
                 requested: false,
                 seconds_left: None,
+                has_picture: false,
             })
         );
     }
@@ -421,17 +470,78 @@ mod tests {
     }
 
     #[gtest]
-    fn shows_messages_and_pictures() {
+    fn shows_messages() {
         let mut apps = manager();
         let message = Message::new("hi", Rgb888::RED);
         apps.show(Show::Message(message), Some(60));
         expect_that!(active(&mut apps), eq(u32::MAX), "covers the app");
         expect_that!(apps.showing().showing, eq("message"));
+    }
 
-        let picture = Picture::new(vec![255; FRAME_BYTES], 100).unwrap();
-        apps.show(Show::Picture(picture), Some(60));
+    /// All white, so the marker is at 0
+    fn picture() -> Show {
+        let frame = vec![255; FRAME_BYTES];
+        Show::Picture(Picture::new(frame, 100).unwrap())
+    }
+
+    #[gtest]
+    fn a_picture_joins_the_rotation() {
+        let mut apps = manager();
+        apps.show(picture(), None);
         expect_that!(active(&mut apps), eq(0));
         expect_that!(apps.showing().showing, eq("picture"));
+        apps.handle(InputEvent::Next);
+        expect_that!(active(&mut apps), eq(10), "after it comes the first");
+        apps.handle(InputEvent::Previous);
+        expect_that!(active(&mut apps), eq(0), "and back");
+        apps.handle(InputEvent::Previous);
+        expect_that!(active(&mut apps), eq(30), "before it comes the last");
+    }
+
+    #[gtest]
+    fn a_picture_moves_on_when_its_time_is_up_but_can_be_returned_to() {
+        let mut apps = manager();
+        apps.handle(InputEvent::Next);
+        apps.show(picture(), Some(5));
+        apps.show(picture(), Some(5));
+        expect_that!(active(&mut apps), eq(0));
+        expect_that!(apps.showing().seconds_left, some(eq(4)));
+        apps.update(&frame(4000.0));
+        expect_that!(active(&mut apps), eq(20), "back where it was");
+
+        apps.show(Show::LatestPicture, None);
+        apps.update(&frame(1e9));
+        expect_that!(active(&mut apps), eq(0));
+        apps.back_to_normal();
+        expect_that!(active(&mut apps), eq(20));
+    }
+
+    #[gtest]
+    fn rotating_to_a_picture_stays_on_it() {
+        let mut apps = manager();
+        apps.show(picture(), Some(5));
+        apps.handle(InputEvent::Next);
+        apps.handle(InputEvent::Previous);
+        apps.update(&frame(1e9));
+        expect_that!(active(&mut apps), eq(0));
+    }
+
+    #[gtest]
+    fn a_covered_picture_comes_back_with_its_time_left() {
+        let mut apps = manager();
+        apps.show(picture(), Some(5));
+        apps.show(Show::App(AppId::Trains), Some(60));
+        apps.update(&frame(60_000.0));
+        expect_that!(apps.showing().showing, eq("picture"));
+        expect_that!(apps.showing().seconds_left, some(eq(5)));
+    }
+
+    #[gtest]
+    fn there_is_no_picture_until_one_is_sent() {
+        let mut apps = manager();
+        apps.show(Show::LatestPicture, None);
+        expect_that!(active(&mut apps), eq(10));
+        expect_that!(apps.showing().has_picture, eq(false));
     }
 
     #[gtest]

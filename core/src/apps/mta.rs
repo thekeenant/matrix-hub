@@ -2,7 +2,8 @@
 //!
 //! Fetches GTFS-RT protobuf feeds from the MTA API in the background, parses
 //! them into internal data structures, and renders an arrival board with
-//! colored route bullets, scrolling destinations, and arrival times.
+//! colored route bullets, scrolling destinations, and arrival times. The
+//! weather takes a turn after the stations.
 //!
 //! The platform supplies how feeds are downloaded ([`FeedSource`]) and how the
 //! periodic background job runs ([`StartFetching`]).
@@ -13,6 +14,7 @@ pub mod render;
 #[cfg(test)]
 mod render_golden;
 pub mod routes;
+pub mod weather;
 pub mod stops {
     include!(concat!(env!("OUT_DIR"), "/stops.rs"));
 }
@@ -23,6 +25,8 @@ use crate::buffer::Framebuffer;
 use data::{StationData, StationState};
 use render::{ScrollMode, compute_cycle_ms, render_station};
 use routes::get_route_info;
+use weather::forecast::{self, Forecast};
+use weather::render::render_weather;
 
 use log::info;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -94,16 +98,18 @@ const MAX_STALE_FETCHES: u32 = 3;
 /// Station data published by the background job for the app to pick up.
 #[derive(Debug)]
 pub struct SharedStations {
-    /// Set when `stations` changed since the app last read it
+    /// Set when anything below changed since the app last read it
     dirty: bool,
     stations: Vec<StationData>,
+    /// `None` until the first forecast, and when it's too old to show
+    weather: Option<Forecast>,
 }
 
 pub type Shared = Arc<Mutex<SharedStations>>;
 
 /// Platform services the background fetch needs.
 pub trait FeedSource {
-    /// Download a GTFS-RT feed.
+    /// Download a GTFS-RT feed or a weather forecast.
     fn fetch(&mut self, url: &str) -> anyhow::Result<Vec<u8>>;
 
     /// Hide trains arriving sooner than this (user setting).
@@ -129,6 +135,7 @@ pub struct Fetcher {
     shared: Shared,
     /// Consecutive failed fetches per station
     failures: Vec<u32>,
+    weather: weather::Schedule,
 }
 
 impl Fetcher {
@@ -136,10 +143,47 @@ impl Fetcher {
         Self {
             shared,
             failures: vec![0; STATION_CONFIGS.len()],
+            weather: weather::Schedule::default(),
         }
     }
 
+    /// Trains first: the weather must not hold them up.
     pub fn run(&mut self, source: &mut dyn FeedSource) {
+        self.fetch_stations(source);
+        self.fetch_weather(source);
+    }
+
+    fn fetch_weather(&mut self, source: &mut dyn FeedSource) {
+        if !self.weather.due() {
+            return;
+        }
+        let result = source
+            .fetch(weather::FORECAST_URL)
+            .and_then(|body| forecast::parse(&body));
+        match result {
+            Ok(forecast) => {
+                info!("Weather: {forecast:?}");
+                self.weather.succeeded();
+                self.publish_weather(Some(forecast));
+            }
+            Err(e) => {
+                info!("Weather: fetch error: {e:#}");
+                self.weather.failed();
+                if self.weather.is_stale() {
+                    self.publish_weather(None);
+                }
+            }
+        }
+    }
+
+    fn publish_weather(&self, weather: Option<Forecast>) {
+        let mut shared =
+            self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        shared.weather = weather;
+        shared.dirty = true;
+    }
+
+    fn fetch_stations(&mut self, source: &mut dyn FeedSource) {
         for (idx, config) in STATION_CONFIGS.iter().enumerate() {
             let feed_url = get_route_info(config.route).feed_url;
             info!(
@@ -202,6 +246,8 @@ pub struct MtaApp {
     fetch_job: Option<Box<dyn Send>>,
     shared: Shared,
     stations: Vec<StationData>,
+    weather: Option<Forecast>,
+    /// The screen showing: a station, or the weather after the last one
     current_idx: usize,
     scroll_elapsed_ms: f32,
     scroll_cycle_ms: f32,
@@ -230,8 +276,10 @@ impl MtaApp {
             shared: Arc::new(Mutex::new(SharedStations {
                 dirty: false,
                 stations: stations.clone(),
+                weather: None,
             })),
             stations,
+            weather: None,
             current_idx: 0,
             scroll_elapsed_ms: 0.0,
             scroll_cycle_ms: MIN_STATION_DISPLAY_MS,
@@ -239,24 +287,30 @@ impl MtaApp {
         }
     }
 
-    fn current_station(&self) -> &StationData {
-        &self.stations[self.current_idx]
+    /// The station showing, or `None` during the weather's turn.
+    fn current_station(&self) -> Option<&StationData> {
+        self.stations.get(self.current_idx)
+    }
+
+    fn screen_count(&self) -> usize {
+        self.stations.len() + usize::from(self.weather.is_some())
     }
 
     fn advance_scroll(&mut self, dt_ms: f32) {
         self.scroll_elapsed_ms += dt_ms;
         if self.scroll_elapsed_ms >= self.scroll_cycle_ms {
             self.scroll_elapsed_ms = 0.0;
-            self.current_idx = (self.current_idx + 1) % self.stations.len();
+            self.current_idx = (self.current_idx + 1) % self.screen_count();
             self.scroll_mode = (self.read_scroll_mode)();
             self.recalculate_cycle();
         }
     }
 
     fn recalculate_cycle(&mut self) {
-        let platforms = self.current_station().state.platforms();
-        self.scroll_cycle_ms = compute_cycle_ms(platforms, self.scroll_mode)
-            .max(MIN_STATION_DISPLAY_MS);
+        let needed_ms = self.current_station().map_or(0.0, |station| {
+            compute_cycle_ms(station.state.platforms(), self.scroll_mode)
+        });
+        self.scroll_cycle_ms = needed_ms.max(MIN_STATION_DISPLAY_MS);
     }
 
     /// Adopt fresh data from the background job, if there is any. Never
@@ -268,7 +322,10 @@ impl MtaApp {
         if shared.dirty {
             shared.dirty = false;
             self.stations = shared.stations.clone();
+            self.weather = shared.weather.clone();
             drop(shared);
+            // The weather may have dropped out while it was showing
+            self.current_idx %= self.screen_count();
             self.recalculate_cycle();
         }
     }
@@ -291,7 +348,12 @@ impl App for MtaApp {
     }
 
     fn draw(&self, fb: &mut Framebuffer) {
-        let station = self.current_station();
+        let Some(station) = self.current_station() else {
+            self.weather
+                .iter()
+                .for_each(|w| render_weather(fb, w, self.time_ms));
+            return;
+        };
         let scroll = render::ScrollState {
             elapsed_ms: self.scroll_elapsed_ms,
             mode: self.scroll_mode,
@@ -404,6 +466,98 @@ mod tests {
                 other => format!("{} {other:?}", s.route),
             })
             .collect()
+    }
+
+    /// The route on screen, or "weather"
+    fn shown(app: &MtaApp) -> &str {
+        app.current_station().map_or("weather", |s| &s.route)
+    }
+
+    /// Show the next screen
+    fn next(app: &mut MtaApp) {
+        app.update(&frame(app.scroll_cycle_ms, true));
+    }
+
+    fn weather_only() -> FakeSource {
+        let body = forecast::tests::response(3, 58.7, &[(7, 3), (14, 3)]);
+        FakeSource {
+            feeds: HashMap::from([(weather::FORECAST_URL, body)]),
+            ..FakeSource::default()
+        }
+    }
+
+    #[gtest]
+    fn weather_takes_a_turn_after_the_stations() {
+        let mut app = MtaApp::new(capture_fetcher, hold_at_end);
+        app.update(&frame(300.0, true));
+        run_fetcher(&mut weather_only());
+        app.update(&frame(16.0, true));
+
+        let mut turns = vec![shown(&app).to_string()];
+        for _ in 0..4 {
+            next(&mut app);
+            turns.push(shown(&app).to_string());
+        }
+        expect_that!(
+            turns,
+            elements_are![eq("E"), eq("G"), eq("7"), eq("weather"), eq("E")]
+        );
+    }
+
+    #[gtest]
+    fn draws_the_weather_on_its_turn() {
+        let mut app = MtaApp::new(capture_fetcher, hold_at_end);
+        app.update(&frame(300.0, true));
+        run_fetcher(&mut weather_only());
+        app.update(&frame(16.0, true));
+        for _ in 0..3 {
+            next(&mut app);
+        }
+        let mut drawn = Framebuffer::new();
+        app.draw(&mut drawn);
+
+        let mut expected = Framebuffer::new();
+        let forecast = app.weather.as_ref().unwrap();
+        render_weather(&mut expected, forecast, app.time_ms);
+        expect_that!(drawn.pixels == expected.pixels, eq(true));
+    }
+
+    #[gtest]
+    fn weather_drops_out_when_it_gets_too_old() {
+        let mut app = MtaApp::new(capture_fetcher, hold_at_end);
+        app.update(&frame(300.0, true));
+        run_fetcher(&mut weather_only());
+        app.update(&frame(16.0, true));
+        for _ in 0..3 {
+            next(&mut app);
+        }
+        expect_that!(shown(&app), eq("weather"));
+
+        let mut offline = FakeSource::default();
+        for _ in 0..weather::Schedule::REFRESH {
+            run_fetcher(&mut offline);
+        }
+        app.update(&frame(16.0, true));
+        expect_that!(shown(&app), eq("weather"), "one failure keeps it");
+
+        for _ in 0..weather::Schedule::MAX_AGE {
+            run_fetcher(&mut offline);
+        }
+        app.update(&frame(16.0, true));
+        expect_that!(shown(&app), eq("E"), "back to the trains");
+    }
+
+    #[gtest]
+    fn no_weather_leaves_the_trains_alone() {
+        let mut app = MtaApp::new(capture_fetcher, hold_at_end);
+        app.update(&frame(300.0, true));
+        run_fetcher(&mut g_feed_only());
+        app.update(&frame(16.0, true));
+        for _ in 0..3 {
+            next(&mut app);
+        }
+        expect_that!(shown(&app), eq("E"), "wraps with no weather turn");
+        expect_that!(states(&app), contains(eq("G live(1)")));
     }
 
     /// A source where only the G feed works
@@ -524,19 +678,19 @@ mod tests {
         expect_that!(app.scroll_mode, eq(ScrollMode::HoldAtEnd), "mid-station");
 
         app.update(&frame(MIN_STATION_DISPLAY_MS, false));
-        expect_that!(app.current_station().route, eq("G"));
+        expect_that!(shown(&app), eq("G"));
         expect_that!(app.scroll_mode, eq(ScrollMode::FullLoop));
     }
 
     #[gtest]
     fn rotates_through_stations() {
         let mut app = MtaApp::new(capture_fetcher, hold_at_end);
-        expect_that!(app.current_station().route, eq("E"));
+        expect_that!(shown(&app), eq("E"));
         app.update(&frame(MIN_STATION_DISPLAY_MS, false));
-        expect_that!(app.current_station().route, eq("G"));
+        expect_that!(shown(&app), eq("G"));
         app.update(&frame(MIN_STATION_DISPLAY_MS, false));
         app.update(&frame(MIN_STATION_DISPLAY_MS, false));
-        expect_that!(app.current_station().route, eq("E"), "wraps around");
+        expect_that!(shown(&app), eq("E"), "wraps around");
     }
 
     #[gtest]

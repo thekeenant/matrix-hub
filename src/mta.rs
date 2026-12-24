@@ -1,4 +1,4 @@
-//! Platform side of the MTA app: downloads feeds over HTTPS on the
+//! Platform side of the MTA app: downloads feeds and the weather over HTTPS on the
 //! background worker, with diagnostics breadcrumbs.
 
 use matrix_hub_core::apps::mta::render::ScrollMode;

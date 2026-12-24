@@ -477,6 +477,8 @@ dependencies = [
  "log",
  "protoc-prebuilt",
  "rand",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

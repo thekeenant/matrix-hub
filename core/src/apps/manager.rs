@@ -6,7 +6,7 @@ use crate::apps::script::Script;
 use crate::apps::{App, Frame};
 use crate::buffer::Framebuffer;
 use crate::config::{HEIGHT, WIDTH};
-use crate::control::{AppId, PICTURE, Show, Showing};
+use crate::control::{AppId, PICTURE, SCRIPT, Show, Showing};
 use crate::input::InputEvent;
 use embedded_graphics::pixelcolor::Rgb888;
 use embedded_graphics::prelude::*;
@@ -32,7 +32,7 @@ enum Direction {
 #[derive(Debug)]
 enum Sent {
     Picture(Picture),
-    Script(Box<Script>),
+    Script(Script),
 }
 
 impl Sent {
@@ -40,7 +40,7 @@ impl Sent {
     const fn name(&self) -> &'static str {
         match self {
             Self::Picture(_) => PICTURE,
-            Self::Script(_) => "script",
+            Self::Script(_) => SCRIPT,
         }
     }
 
@@ -48,7 +48,7 @@ impl Sent {
     fn open(&self) -> Box<dyn App> {
         match self {
             Self::Picture(picture) => Box::new(picture.clone()),
-            Self::Script(script) => Box::new(script.restarted()),
+            Self::Script(script) => Box::new(script.open()),
         }
     }
 }
@@ -167,6 +167,10 @@ impl AppManager {
                 self.sent = Some(Sent::Picture(picture));
                 return self.activate(self.apps.len(), duration_ms);
             }
+            Show::Script(script) => {
+                self.sent = Some(Sent::Script(script));
+                return self.activate(self.apps.len(), duration_ms);
+            }
             Show::Latest(_) => {
                 return self.activate(self.apps.len(), duration_ms);
             }
@@ -182,14 +186,6 @@ impl AppManager {
             app,
             remaining_ms: duration_ms,
         });
-    }
-
-    /// Put a script in the rotation and go to it. It isn't a [`Show`], since
-    /// scripts can't move between threads.
-    pub fn show_script(&mut self, script: Script, seconds: Option<u32>) {
-        self.dismiss_requested();
-        self.sent = Some(Sent::Script(Box::new(script)));
-        self.activate(self.apps.len(), seconds.map(|s| s as f32 * 1000.0));
     }
 
     /// Two copies of an app never run at once: they would fetch twice.
@@ -229,6 +225,10 @@ impl AppManager {
             showing,
             requested: self.requested.is_some(),
             seconds_left: remaining_ms.map(|ms| (ms / 1000.0).ceil() as u32),
+            script: match &self.requested {
+                None => self.active.script_report(),
+                Some(_) => None,
+            },
             sent,
         }
     }
@@ -354,9 +354,8 @@ impl AppManager {
 mod tests {
     use super::*;
     use crate::apps::message::Message;
-    use crate::apps::mta::MtaApp;
-    use crate::apps::mta::data::StationState;
     use crate::apps::picture::FRAME_BYTES;
+    use crate::apps::script::tests::PLATFORM;
     use crate::control::Pin;
     use crate::input::Accel;
     use crate::net::NetworkStatus;
@@ -445,6 +444,7 @@ mod tests {
                 showing: "plasma",
                 requested: true,
                 seconds_left: Some(4),
+                script: None,
                 sent: None,
             })
         );
@@ -456,6 +456,7 @@ mod tests {
                 showing: "trains",
                 requested: false,
                 seconds_left: None,
+                script: None,
                 sent: None,
             })
         );
@@ -538,11 +539,10 @@ mod tests {
 
     #[gtest]
     fn a_script_joins_the_rotation_in_place_of_a_picture() {
-        let trains = || MtaApp::with_state(StationState::Loading);
         let mut apps = manager();
         apps.show(picture(), None);
-        let script = Script::start("trains; fill(255)", trains).unwrap();
-        apps.show_script(script, Some(5));
+        let script = Script::check("fill(255)", PLATFORM).unwrap();
+        apps.show(Show::Script(script), Some(5));
         expect_that!(apps.showing().showing, eq("script"));
         expect_that!(apps.showing().sent, some(eq("script")));
         apps.handle(InputEvent::Next);

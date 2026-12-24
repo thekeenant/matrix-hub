@@ -8,10 +8,10 @@
 use crate::apps::message::Message;
 use crate::apps::mta;
 use crate::apps::picture::Picture;
+use crate::apps::script::{Platform, Script};
 use anyhow::{Context, Result, bail, ensure};
 use embedded_graphics::pixelcolor::Rgb888;
 use serde::{Deserialize, Serialize};
-use std::sync::mpsc::Sender;
 use std::sync::{Mutex, PoisonError};
 
 /// Longest accepted JSON command
@@ -23,6 +23,8 @@ const MAX_SECONDS: u32 = 24 * 60 * 60;
 
 /// The screen name of a picture that was sent
 pub const PICTURE: &str = "picture";
+/// The screen name of a script that was sent
+pub const SCRIPT: &str = "script";
 
 /// The built-in apps, by the names requests use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +63,8 @@ pub enum Show {
     Message(Message),
     /// A new picture, which joins the rotation
     Picture(Picture),
+    /// A new script, which joins the rotation too
+    Script(Script),
     /// The picture or script in the rotation, by its name
     Latest(&'static str),
 }
@@ -74,26 +78,16 @@ impl Show {
             Self::Pinned(Pin::Route(route)) => route,
             Self::Message(_) => "message",
             Self::Picture(_) => PICTURE,
+            Self::Script(_) => SCRIPT,
             Self::Latest(name) => name,
         }
     }
-}
-
-/// A script to start. Only running it shows its mistakes, so the main loop
-/// answers whoever sent it.
-#[derive(Debug)]
-pub struct ScriptRequest {
-    pub source: String,
-    pub seconds: Option<u32>,
-    pub reply: Sender<Result<()>>,
 }
 
 #[derive(Debug)]
 pub enum Command {
     /// Show something for a while, or until told otherwise
     Show { show: Show, seconds: Option<u32> },
-    /// Start a script, and say whether that worked
-    Script(ScriptRequest),
     /// Go back to whatever the sign was doing
     Normal,
     /// LED brightness, saved like the one in the web UI
@@ -144,6 +138,18 @@ impl Command {
         })
     }
 
+    /// A script from `/api/script?seconds=60`.
+    pub fn parse_script(
+        uri: &str,
+        source: &[u8],
+        platform: Platform,
+    ) -> Result<Self> {
+        let seconds = parse_seconds(uri)?;
+        let source = std::str::from_utf8(source).context("Not text")?;
+        let show = Show::Script(Script::check(source, platform)?);
+        Ok(Self::Show { show, seconds })
+    }
+
     /// Raw frames for `/api/picture?frame_ms=200&seconds=60`.
     pub fn parse_picture(uri: &str, frames: Vec<u8>) -> Result<Self> {
         let frame_ms = query(uri, "frame_ms")?.unwrap_or(200);
@@ -155,7 +161,7 @@ impl Command {
 }
 
 /// `?seconds=60`: how long a picture or script stays on.
-pub fn parse_seconds(uri: &str) -> Result<Option<u32>> {
+fn parse_seconds(uri: &str) -> Result<Option<u32>> {
     check_seconds(query(uri, "seconds")?)
 }
 
@@ -231,6 +237,15 @@ fn query(uri: &str, key: &str) -> Result<Option<u32>> {
         .transpose()
 }
 
+/// How the script on screen is doing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScriptReport {
+    /// Frames it drew in the last second
+    pub fps: u32,
+    /// Why it stopped
+    pub error: Option<String>,
+}
+
 /// What the sign is showing, for `GET /api/control`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Showing {
@@ -240,6 +255,8 @@ pub struct Showing {
     pub requested: bool,
     /// Seconds until the sign moves on by itself
     pub seconds_left: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script: Option<ScriptReport>,
     /// The screen name of the picture or script in the rotation
     #[serde(skip)]
     pub sent: Option<&'static str>,
@@ -283,6 +300,7 @@ impl StatusBoard {
 mod tests {
     use super::*;
     use crate::apps::picture::FRAME_BYTES;
+    use crate::apps::script::tests::PLATFORM;
     use googletest::prelude::*;
 
     /// A command as "name seconds", or the error
@@ -407,12 +425,33 @@ mod tests {
     }
 
     #[gtest]
+    fn reads_scripts() {
+        let script = |uri: &str, source: &[u8]| {
+            describe(Command::parse_script(uri, source, PLATFORM))
+        };
+        expect_that!(
+            script("/api/script?seconds=9", b"fill(1)"),
+            eq("script Some(9)")
+        );
+        expect_that!(
+            script("/api/script", b"\xff"),
+            eq("error: Not text: \
+            invalid utf-8 sequence of 1 bytes from index 0")
+        );
+        expect_that!(
+            script("/api/script", b"nope()"),
+            contains_substring("nope")
+        );
+    }
+
+    #[gtest]
     fn reports_status_as_json() {
         let board = StatusBoard::default();
         board.publish(Showing {
             showing: "weather",
             requested: true,
             seconds_left: Some(42),
+            script: None,
             sent: None,
         });
         expect_that!(

@@ -1,8 +1,12 @@
+use super::drawing::Canvas;
 use super::*;
+use crate::apps::mta::data::{Platform as TrainPlatform, StationData};
+use crate::apps::mta::data::{StationState, Train};
 use crate::apps::mta::render::ScrollMode;
 use crate::apps::mta::{FeedSource, Fetcher};
 use crate::input::Accel;
 use crate::net::NetworkStatus;
+use anyhow::anyhow;
 use googletest::prelude::*;
 use std::net::Ipv4Addr;
 
@@ -46,26 +50,62 @@ fn frame(dt_ms: f32) -> Frame {
     }
 }
 
-fn start(source: &str) -> Script {
-    Script::start(source, trains).unwrap()
+/// Runs scripts on ordinary threads.
+pub const PLATFORM: Platform = Platform {
+    new_trains: trains,
+    spawn: |job| {
+        std::thread::spawn(job);
+        Ok(())
+    },
+};
+
+const NO_THREADS: Platform = Platform {
+    new_trains: trains,
+    spawn: |_| Err(anyhow!("no memory")),
+};
+
+/// A script after its first frame.
+fn start(source: &str) -> Program {
+    let mut program = Program::compile(source).unwrap();
+    program.run(Input::default()).unwrap();
+    program
+}
+
+fn next(program: &mut Program, dt_ms: f32, data: Option<Data>) {
+    program.run(Input { dt_ms, data }).unwrap();
 }
 
 fn problem(source: &str) -> String {
-    format!("{:#}", Script::start(source, trains).unwrap_err())
+    format!("{:#}", Script::check(source, PLATFORM).unwrap_err())
 }
 
-fn screen(script: &Script) -> Framebuffer {
-    let mut fb = Framebuffer::new();
-    script.draw(&mut fb);
-    fb
+fn lit_pixels(canvas: &Canvas) -> Vec<Pixel<Rgb888>> {
+    canvas.borrow().lit_pixels().collect()
 }
 
 fn color_at(source: &str, x: u32, y: u32) -> Rgb888 {
-    screen(&start(source)).pixels[Framebuffer::index(x, y)]
+    start(source).canvas.borrow().pixels[Framebuffer::index(x, y)]
 }
 
 fn lit(source: &str) -> usize {
-    screen(&start(source)).lit_pixels().count()
+    lit_pixels(&start(source).canvas).len()
+}
+
+/// Run an open script until its screen or report is as wanted.
+fn run_until(
+    app: &mut RunningScript,
+    wanted: impl Fn(&RunningScript, &Framebuffer) -> bool,
+) {
+    for _ in 0..500 {
+        app.update(&frame(20.0));
+        let mut fb = Framebuffer::new();
+        app.draw(&mut fb);
+        if wanted(app, &fb) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("it never happened: {:?}", app.script_report());
 }
 
 #[gtest]
@@ -115,53 +155,67 @@ fn paints_every_pixel_from_formulas() {
 
 #[gtest]
 fn keeps_time_and_state_between_frames() {
-    let source = "
-        state.n = (state.n ?? 0) + 1;
+    let mut program = start(
+        "state.n = (state.n ?? 0) + 1;
         let x = state.n;
-        pixel(x, (t * 10).to_int(), 0xff0000)";
-    let mut script = start(source);
-    script.update(&frame(100.0));
-    script.update(&frame(100.0));
-    let lit = |script: &Script| screen(script).lit_pixels().next().unwrap().0;
-    expect_that!(lit(&script), eq(Point::new(3, 2)));
-
-    let mut again = script.restarted();
-    again.update(&frame(100.0));
-    expect_that!(lit(&again), eq(Point::new(1, 1)));
-}
-
-#[gtest]
-fn knows_the_weather_once_there_is_a_forecast() {
-    let source = "
-        if weather != () && weather.sky == `Clear` && trains.is_empty() {
-            pixel(weather.temperature, 0, 255)
-        }";
-    let mut script = start(source);
-    expect_that!(screen(&script).lit_pixels().count(), eq(0));
-    script.update(&frame(1000.0));
-    let pixels: Vec<_> = screen(&script).lit_pixels().collect();
+        pixel(x, (t * 10).to_int(), 0xff0000)",
+    );
+    next(&mut program, 100.0, None);
+    next(&mut program, 100.0, None);
     expect_that!(
-        pixels,
-        elements_are![eq(&Pixel(Point::new(72, 0), Rgb888::BLUE))]
+        lit_pixels(&program.canvas),
+        elements_are![eq(&Pixel(Point::new(3, 2), RED))]
     );
 }
 
 #[gtest]
-fn lists_the_next_trains() {
-    use crate::apps::mta::data::{Platform, StationState, Train};
-    let trains = MtaApp::with_state(StationState::Live(vec![Platform {
+fn knows_the_trains() {
+    let mut program = start(
+        "for (train, y) in trains {
+            if train.route == `G` && train.direction == `N`
+                && train.destination != `` {
+                pixel(train.minutes, y, 0xff0000)
+            }
+        }",
+    );
+    let state = StationState::Live(vec![TrainPlatform {
         direction: "N".to_string(),
         trains: vec![Train {
             route: "G".to_string(),
             arrives_in_secs: 200,
             terminal_stop_id: String::new(),
         }],
-    }]));
-    let train = arrivals(&trains).remove(0).cast::<Map>();
-    expect_that!(train["route"].to_string(), eq("G"));
-    expect_that!(train["direction"].to_string(), eq("N"));
-    expect_that!(train["destination"].to_string(), not(eq("")));
-    expect_that!(train["minutes"].as_int(), ok(eq(3)));
+    }]);
+    let data = Data {
+        weather: None,
+        stations: vec![StationData {
+            route: "G".to_string(),
+            state,
+        }],
+    };
+    next(&mut program, 0.0, Some(data));
+    expect_that!(
+        lit_pixels(&program.canvas),
+        elements_are![eq(&Pixel(Point::new(3, 0), RED))]
+    );
+}
+
+#[gtest]
+fn shows_the_weather_once_there_is_a_forecast() {
+    let script = Script::check(
+        "if weather != () && weather.sky == `Clear` {
+            pixel(weather.temperature, 0, 0xff0000)
+        }",
+        PLATFORM,
+    )
+    .unwrap();
+    let mut app = script.open();
+    run_until(&mut app, |_, fb| {
+        fb.lit_pixels().eq([Pixel(Point::new(72, 0), RED)])
+    });
+    run_until(&mut app, |app, _| {
+        app.script_report().is_some_and(|r| r.fps > 0)
+    });
 }
 
 #[gtest]
@@ -184,10 +238,20 @@ fn tells_the_sender_what_is_wrong() {
 
 #[gtest]
 fn a_script_that_breaks_later_stops_and_says_so() {
-    let mut script = start("if t > 0 { nope() } fill(255)");
-    script.update(&frame(20.0));
-    script.update(&frame(20.0));
-    let fb = screen(&script);
-    expect_that!(fb.lit_pixels().all(|Pixel(_, c)| c == RED), eq(true));
-    expect_that!(format!("{script:?}"), starts_with("Script("));
+    let source = "if t > 0 { nope() } fill(255)";
+    let mut app = Script::check(source, PLATFORM).unwrap().open();
+    run_until(&mut app, |app, fb| {
+        let error = app.script_report().and_then(|r| r.error);
+        error.is_some_and(|e| e.contains("nope"))
+            && fb.lit_pixels().all(|Pixel(_, color)| color == RED)
+    });
+}
+
+#[gtest]
+fn says_when_there_is_no_room_for_a_thread() {
+    expect_that!(Script::check("", NO_THREADS), err(anything()));
+    let mut script = Script::check("", PLATFORM).unwrap();
+    script.platform = NO_THREADS;
+    let report = script.open().script_report().unwrap();
+    expect_that!(report.error, some(eq("no memory")));
 }

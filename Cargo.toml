@@ -12,6 +12,8 @@ harness = false # do not use the built-in cargo test harness -> resolve rust-ana
 
 [profile.release]
 opt-level = "s"
+lto = "fat"
+codegen-units = 1
 # Debug info isn't flashed; it gives coredump backtraces file:line info
 debug = true
 

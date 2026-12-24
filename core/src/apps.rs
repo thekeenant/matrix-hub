@@ -9,7 +9,7 @@ pub mod script;
 pub mod settings;
 
 use crate::buffer::Framebuffer;
-use crate::control::Pin;
+use crate::control::{Pin, ScriptReport};
 use crate::input::Accel;
 use crate::net::NetworkStatus;
 
@@ -34,4 +34,9 @@ pub trait App {
     /// Hold still on one screen, or go back to rotating. Only the trains
     /// app has screens to pick from.
     fn pin(&mut self, _pin: Option<Pin>) {}
+
+    /// How the script is doing, if this is one.
+    fn script_report(&self) -> Option<ScriptReport> {
+        None
+    }
 }

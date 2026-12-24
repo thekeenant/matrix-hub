@@ -20,8 +20,8 @@ enum Step {
     Constant(f32),
     X,
     Y,
-    Unary(fn(f32) -> f32),
-    Binary(fn(f32, f32) -> f32),
+    Unary(fn(&mut Row)),
+    Binary(fn(&mut Row, &Row)),
 }
 
 /// A formula in postfix order.
@@ -52,7 +52,7 @@ impl Formula {
                 Step::Constant(value) => stack.push([value; COLUMNS]),
                 Step::X => stack.push(core::array::from_fn(|x| x as f32)),
                 Step::Y => stack.push([y; COLUMNS]),
-                Step::Unary(f) => unary(stack, f),
+                Step::Unary(f) => stack.last_mut().into_iter().for_each(f),
                 Step::Binary(f) => binary(stack, f),
             }
         }
@@ -60,36 +60,50 @@ impl Formula {
     }
 }
 
-fn unary(stack: &mut [Row], f: fn(f32) -> f32) {
-    for value in stack.last_mut().into_iter().flatten() {
+/// Steps work on whole rows, so `f` is compiled into the loop.
+fn each(row: &mut Row, f: impl Fn(f32) -> f32) {
+    for value in row {
         *value = f(*value);
     }
 }
 
-fn binary(stack: &mut Vec<Row>, f: fn(f32, f32) -> f32) {
-    let right = stack.pop().unwrap_or([0.0; COLUMNS]);
-    for (left, right) in stack.last_mut().into_iter().flatten().zip(right) {
-        *left = f(*left, right);
+fn pairs(left: &mut Row, right: &Row, f: impl Fn(f32, f32) -> f32) {
+    for (left, right) in left.iter_mut().zip(right) {
+        *left = f(*left, *right);
     }
+}
+
+fn binary(stack: &mut Vec<Row>, f: fn(&mut Row, &Row)) {
+    let right = stack.pop().unwrap_or([0.0; COLUMNS]);
+    stack
+        .last_mut()
+        .into_iter()
+        .for_each(|left| f(left, &right));
+}
+
+/// The chip has no instruction for `f32::floor`, which makes it slow.
+pub fn floor(v: f32) -> f32 {
+    let toward_zero = v as i32 as f32;
+    toward_zero - f32::from(u8::from(toward_zero > v))
 }
 
 /// Within 0.002 of the real thing, and several times faster.
 fn fast_sin(radians: f32) -> f32 {
     let turns = radians / TAU;
-    let half_turns = 2.0 * (turns - (turns + 0.5).floor());
+    let half_turns = 2.0 * (turns - floor(turns + 0.5));
     let wave = 4.0 * half_turns * (1.0 - half_turns.abs());
     wave * 0.225f32.mul_add(wave.abs(), 0.775)
 }
 
 fn function(name: &str) -> Option<Step> {
     Some(match name {
-        "sin" => Step::Unary(fast_sin),
-        "cos" => Step::Unary(|v| fast_sin(v + PI / 2.0)),
-        "abs" => Step::Unary(f32::abs),
-        "sqrt" => Step::Unary(|v| v.max(0.0).sqrt()),
-        "floor" => Step::Unary(f32::floor),
-        "min" => Step::Binary(f32::min),
-        "max" => Step::Binary(f32::max),
+        "sin" => Step::Unary(|row| each(row, fast_sin)),
+        "cos" => Step::Unary(|row| each(row, |v| fast_sin(v + PI / 2.0))),
+        "abs" => Step::Unary(|row| each(row, f32::abs)),
+        "sqrt" => Step::Unary(|row| each(row, |v| v.max(0.0).sqrt())),
+        "floor" => Step::Unary(|row| each(row, floor)),
+        "min" => Step::Binary(|a, b| pairs(a, b, f32::min)),
+        "max" => Step::Binary(|a, b| pairs(a, b, f32::max)),
         _ => return None,
     })
 }
@@ -142,8 +156,8 @@ impl Parser<'_> {
         while let Some(sign) = self.eat("+-") {
             self.product()?;
             self.push(Step::Binary(match sign {
-                '+' => |a, b| a + b,
-                _ => |a, b| a - b,
+                '+' => |a, b| pairs(a, b, |a, b| a + b),
+                _ => |a, b| pairs(a, b, |a, b| a - b),
             }))?;
         }
         Ok(())
@@ -154,9 +168,9 @@ impl Parser<'_> {
         while let Some(sign) = self.eat("*/%") {
             self.value()?;
             self.push(Step::Binary(match sign {
-                '*' => |a, b| a * b,
-                '/' => |a, b| a / b,
-                _ => f32::rem_euclid,
+                '*' => |a, b| pairs(a, b, |a, b| a * b),
+                '/' => |a, b| pairs(a, b, |a, b| a / b),
+                _ => |a, b| pairs(a, b, |a, b| a - b * floor(a / b)),
             }))?;
         }
         Ok(())
@@ -168,7 +182,7 @@ impl Parser<'_> {
         ensure!(self.depth <= MAX_DEPTH, "It is nested too deeply");
         if self.eat("-").is_some() {
             self.value()?;
-            self.push(Step::Unary(|v| -v))?;
+            self.push(Step::Unary(|row| each(row, |v| -v)))?;
         } else if self.eat("(").is_some() {
             self.sum()?;
             self.expect(")")?;

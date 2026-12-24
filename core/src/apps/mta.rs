@@ -296,13 +296,6 @@ impl MtaApp {
         }
     }
 
-    #[cfg(test)]
-    pub fn with_state(state: StationState) -> Self {
-        let mut app = Self::new(|_| Box::new(()), ScrollMode::default);
-        app.stations[0].state = state;
-        app
-    }
-
     /// The latest data, for scripts.
     pub fn stations(&self) -> &[StationData] {
         &self.stations

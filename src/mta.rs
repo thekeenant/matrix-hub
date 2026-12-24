@@ -2,14 +2,18 @@
 //! background worker, with diagnostics breadcrumbs.
 
 use matrix_hub_core::apps::mta::render::ScrollMode;
-use matrix_hub_core::apps::mta::{FeedSource, Fetcher, FETCH_INTERVAL};
+use matrix_hub_core::apps::mta::{FeedSource, Fetcher, MtaApp, FETCH_INTERVAL};
 
 use crate::diag::{self, Crumb, Stage};
 use crate::network::http;
 use crate::task::TimerTask;
 
+pub fn new_app() -> MtaApp {
+    MtaApp::new(start_fetching, scroll_mode)
+}
+
 /// [`matrix_hub_core::apps::mta::StartFetching`] for the device.
-pub fn start_fetching(mut fetcher: Fetcher) -> Box<dyn Send> {
+fn start_fetching(mut fetcher: Fetcher) -> Box<dyn Send> {
     Box::new(TimerTask::spawn(FETCH_INTERVAL, move || {
         fetcher.run(&mut HttpFeedSource);
         diag::WORKER.enter(Stage::WorkerSleep);
@@ -18,7 +22,7 @@ pub fn start_fetching(mut fetcher: Fetcher) -> Box<dyn Send> {
 
 /// [`matrix_hub_core::apps::mta::ReadScrollMode`] for the device: the
 /// "full loop" marquee setting from the web UI (off by default).
-pub fn scroll_mode() -> ScrollMode {
+fn scroll_mode() -> ScrollMode {
     if crate::storage::with_config(|c| c.marquee_full_loop.unwrap_or(false)) {
         ScrollMode::FullLoop
     } else {

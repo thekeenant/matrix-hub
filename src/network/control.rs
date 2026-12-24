@@ -1,26 +1,21 @@
 //! Remote control endpoints: `/api/control`, `/api/picture` and `/api/script`. What they
 //! accept is defined in [`matrix_hub_core::control`].
 
-use anyhow::{anyhow, Context, Result};
+use crate::script::PLATFORM;
+use anyhow::{anyhow, Result};
 use esp_idf_svc::http::server::{EspHttpConnection, EspHttpServer, Request};
 use esp_idf_svc::http::Method;
 use esp_idf_svc::io::Write;
 use matrix_hub_core::apps::{picture, script};
-use matrix_hub_core::control::{
-    self, Command, ScriptRequest, StatusBoard, MAX_COMMAND_BYTES,
-};
+use matrix_hub_core::control::{Command, StatusBoard, MAX_COMMAND_BYTES};
 use matrix_hub_core::net::auth::bearer_matches;
 use matrix_hub_core::net::body::BodyCollector;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// Must be presented as `Authorization: Bearer <token>`. Separate from the
 /// OTA password, so whoever controls the screen can't replace the firmware.
 const CONTROL_TOKEN: &str = dotenvy_macro::dotenv!("CONTROL_TOKEN");
-
-/// The main loop starts a script within a frame or two
-const SCRIPT_START_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn register(
     server: &mut EspHttpServer<'static>,
@@ -55,16 +50,8 @@ pub fn register(
     })?;
     server.fn_handler("/api/script", Method::Post, move |request| {
         handle(request, script::MAX_SOURCE_BYTES, |uri, body| {
-            let (reply, answer) = mpsc::channel();
-            let request = ScriptRequest {
-                source: String::from_utf8(body)?,
-                seconds: control::parse_seconds(uri)?,
-                reply,
-            };
-            carry_out(Command::Script(request), &scripts)?;
-            answer
-                .recv_timeout(SCRIPT_START_TIMEOUT)
-                .context("The script didn't start")?
+            let command = Command::parse_script(uri, &body, PLATFORM)?;
+            carry_out(command, &scripts)
         })
     })?;
     Ok(())

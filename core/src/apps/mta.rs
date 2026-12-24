@@ -21,12 +21,13 @@ pub mod stops {
 
 use crate::apps::{App, Frame};
 use crate::buffer::Framebuffer;
+use crate::control::Pin;
 
 use data::{StationData, StationState};
 use render::{ScrollMode, compute_cycle_ms, render_station};
 use routes::get_route_info;
 use weather::forecast::{self, Forecast};
-use weather::render::render_weather;
+use weather::render::{render_no_forecast, render_weather};
 
 use log::info;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -76,6 +77,11 @@ const STATION_CONFIGS: &[StationConfig] = &[
     // StationConfig { route: "J", stop_id: "M11" },
     // StationConfig { route: "Z", stop_id: "M11" },
 ];
+
+/// The routes that have a screen, in the order they are shown.
+pub fn routes_shown() -> impl Iterator<Item = &'static str> {
+    STATION_CONFIGS.iter().map(|station| station.route)
+}
 
 // Cycle through stations every N seconds if there is nothing to scroll
 const MIN_STATION_DISPLAY_MS: f32 = 5000.0;
@@ -249,6 +255,8 @@ pub struct MtaApp {
     weather: Option<Forecast>,
     /// The screen showing: a station, or the weather after the last one
     current_idx: usize,
+    /// Stay on the current screen
+    pinned: bool,
     scroll_elapsed_ms: f32,
     scroll_cycle_ms: f32,
     /// Time since the app was opened
@@ -281,6 +289,7 @@ impl MtaApp {
             stations,
             weather: None,
             current_idx: 0,
+            pinned: false,
             scroll_elapsed_ms: 0.0,
             scroll_cycle_ms: MIN_STATION_DISPLAY_MS,
             time_ms: 0.0,
@@ -300,7 +309,9 @@ impl MtaApp {
         self.scroll_elapsed_ms += dt_ms;
         if self.scroll_elapsed_ms >= self.scroll_cycle_ms {
             self.scroll_elapsed_ms = 0.0;
-            self.current_idx = (self.current_idx + 1) % self.screen_count();
+            if !self.pinned {
+                self.current_idx = (self.current_idx + 1) % self.screen_count();
+            }
             self.scroll_mode = (self.read_scroll_mode)();
             self.recalculate_cycle();
         }
@@ -324,8 +335,10 @@ impl MtaApp {
             self.stations = shared.stations.clone();
             self.weather = shared.weather.clone();
             drop(shared);
-            // The weather may have dropped out while it was showing
-            self.current_idx %= self.screen_count();
+            if !self.pinned {
+                // The weather may have dropped out while it was showing
+                self.current_idx %= self.screen_count();
+            }
             self.recalculate_cycle();
         }
     }
@@ -349,9 +362,10 @@ impl App for MtaApp {
 
     fn draw(&self, fb: &mut Framebuffer) {
         let Some(station) = self.current_station() else {
-            self.weather
-                .iter()
-                .for_each(|w| render_weather(fb, w, self.time_ms));
+            match &self.weather {
+                Some(forecast) => render_weather(fb, forecast, self.time_ms),
+                None => render_no_forecast(fb),
+            }
             return;
         };
         let scroll = render::ScrollState {
@@ -359,6 +373,21 @@ impl App for MtaApp {
             mode: self.scroll_mode,
         };
         render_station(fb, &station.state, &station.route, &scroll);
+    }
+
+    fn pin(&mut self, pin: Option<Pin>) {
+        self.pinned = pin.is_some();
+        self.current_idx = match pin {
+            None => self.current_idx % self.screen_count(),
+            // After the last station, whether or not there's a forecast yet
+            Some(Pin::Weather) => self.stations.len(),
+            Some(Pin::Route(route)) => routes_shown()
+                .position(|shown| shown == route)
+                .unwrap_or_default(),
+        };
+        self.scroll_elapsed_ms = 0.0;
+        self.scroll_mode = (self.read_scroll_mode)();
+        self.recalculate_cycle();
     }
 }
 
@@ -545,6 +574,37 @@ mod tests {
         }
         app.update(&frame(16.0, true));
         expect_that!(shown(&app), eq("E"), "back to the trains");
+    }
+
+    #[gtest]
+    fn stays_on_a_pinned_route_until_unpinned() {
+        let mut app = MtaApp::new(capture_fetcher, hold_at_end);
+        app.pin(Some(Pin::Route("7")));
+        for _ in 0..3 {
+            next(&mut app);
+            expect_that!(shown(&app), eq("7"));
+        }
+        app.pin(None);
+        next(&mut app);
+        expect_that!(shown(&app), eq("E"));
+    }
+
+    #[gtest]
+    fn weather_can_be_pinned_before_there_is_a_forecast() {
+        let mut app = MtaApp::new(capture_fetcher, hold_at_end);
+        app.pin(Some(Pin::Weather));
+        app.update(&frame(300.0, true));
+        let mut fb = Framebuffer::new();
+        app.draw(&mut fb);
+        expect_that!(fb.lit_pixels().count(), gt(0), "says it's waiting");
+
+        run_fetcher(&mut weather_only());
+        app.update(&frame(16.0, true));
+        expect_that!(shown(&app), eq("weather"));
+        app.pin(None);
+        expect_that!(shown(&app), eq("weather"), "then carries on from here");
+        next(&mut app);
+        expect_that!(shown(&app), eq("E"));
     }
 
     #[gtest]

@@ -11,6 +11,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use embedded_svc::ota::SlotState;
 use esp_idf_svc::ota::EspOta;
 use log::{info, warn};
+use matrix_hub_core::net::auth::bearer_matches;
 use serde::Serialize;
 use std::time::Duration;
 
@@ -86,16 +87,7 @@ impl HealthCheck {
 
 /// Checks the `Authorization` header of an upload.
 pub fn authorized(header: Option<&str>) -> bool {
-    let Some(token) = header.and_then(|h| h.strip_prefix("Bearer ")) else {
-        return false;
-    };
-    // Compare in full regardless of where they differ
-    token.len() == OTA_PASSWORD.len()
-        && token
-            .bytes()
-            .zip(OTA_PASSWORD.bytes())
-            .fold(0, |diff, (a, b)| diff | (a ^ b))
-            == 0
+    bearer_matches(header, OTA_PASSWORD)
 }
 
 /// Write an uploaded image into the inactive slot and make it the boot

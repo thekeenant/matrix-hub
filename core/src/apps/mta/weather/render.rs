@@ -250,3 +250,14 @@ pub fn render_weather(
     draw_range(fb, forecast);
     draw_summary(fb, forecast);
 }
+
+/// Shown when someone asks for the weather before a forecast has arrived.
+pub fn render_no_forecast(fb: &mut Framebuffer) {
+    let _ = Text::with_alignment(
+        "No forecast yet",
+        Point::new(WIDTH as i32 / 2, 19),
+        MonoTextStyle::new(&FONT_6X10, DRY_TEXT),
+        Alignment::Center,
+    )
+    .draw(fb);
+}

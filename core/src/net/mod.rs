@@ -1,5 +1,6 @@
 //! Network-facing logic that doesn't depend on the WiFi or socket APIs.
 
+pub mod auth;
 pub mod body;
 pub mod dns;
 

@@ -6,6 +6,7 @@
 pub mod apps;
 pub mod buffer;
 pub mod config;
+pub mod control;
 pub mod device_config;
 pub mod fonts;
 pub mod input;

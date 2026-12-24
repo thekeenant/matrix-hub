@@ -4,11 +4,16 @@ use esp_idf_svc::http::Method;
 use esp_idf_svc::io::Write;
 
 use log::info;
+use matrix_hub_core::control::{Command, StatusBoard};
 use matrix_hub_core::device_config::{ConfigUpdate, MAX_UPDATE_BYTES};
 use matrix_hub_core::net::body::BodyCollector;
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
 
 pub fn start_server(
-    credentials_tx: std::sync::mpsc::Sender<()>,
+    credentials_tx: Sender<()>,
+    commands_tx: Sender<Command>,
+    status: Arc<StatusBoard>,
 ) -> Result<EspHttpServer<'static>> {
     let config = Configuration {
         uri_match_wildcard: true,
@@ -125,6 +130,8 @@ pub fn start_server(
         request.into_ok_response()?.write_all(b"OK")?;
         Ok(())
     })?;
+
+    super::control::register(&mut server, commands_tx, status)?;
 
     // Over-the-air firmware update: the raw app image as the body, with
     // `Authorization: Bearer <OTA_PASSWORD>` (see `cargo xtask deploy`)

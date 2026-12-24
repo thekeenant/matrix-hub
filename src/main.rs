@@ -38,8 +38,9 @@ use diag::{Crumb, Stage};
 use input::Input;
 use network::wifi::WifiManager;
 
-/// Framebuffers circulating between the main loop and the display
-const FRAMEBUFFER_POOL: usize = 3;
+/// Framebuffers circulating between the main loop and the display, which
+/// always keeps the one it shows
+const FRAMEBUFFER_POOL: usize = 4;
 /// Target frame period. Sleeps round up to the 10ms FreeRTOS tick, so the
 /// loop runs at ~50 fps; apps use the measured frame time.
 const FRAME_PERIOD: Duration = Duration::from_millis(16);

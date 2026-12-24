@@ -6,7 +6,7 @@ use embedded_graphics::{pixelcolor::Rgb888, prelude::*};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::Duration;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Framebuffer {
     pub pixels: Vec<Rgb888>,
 }

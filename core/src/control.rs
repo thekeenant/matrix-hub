@@ -1,13 +1,14 @@
 //! Remote control: what a request may ask the sign to do.
 //!
 //! `POST /api/control` takes one JSON [`Command`]; `POST /api/picture` takes
-//! raw frames. Both are checked here, on the server's thread, so the sender
+//! raw frames and `POST /api/script` a script. All are checked here, on the server's thread, so the sender
 //! hears about a mistake; the main loop then carries them out
 //! ([`crate::apps::manager::AppManager::control`]).
 
 use crate::apps::message::Message;
 use crate::apps::mta;
 use crate::apps::picture::Picture;
+use crate::apps::script::{Platform, Script};
 use anyhow::{Context, Result, bail, ensure};
 use embedded_graphics::pixelcolor::Rgb888;
 use serde::{Deserialize, Serialize};
@@ -20,8 +21,10 @@ const MAX_MESSAGE_CHARS: usize = 200;
 /// Longest time a request can hold the screen: a day
 const MAX_SECONDS: u32 = 24 * 60 * 60;
 
-/// The screen name of the latest picture, once there is one
+/// The screen name of a picture that was sent
 pub const PICTURE: &str = "picture";
+/// The screen name of a script that was sent
+pub const SCRIPT: &str = "script";
 
 /// The built-in apps, by the names requests use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,8 +63,10 @@ pub enum Show {
     Message(Message),
     /// A new picture, which joins the rotation
     Picture(Picture),
-    /// The picture that is already in the rotation
-    LatestPicture,
+    /// A new script, which joins the rotation too
+    Script(Script),
+    /// The picture or script in the rotation, by its name
+    Latest(&'static str),
 }
 
 impl Show {
@@ -72,7 +77,9 @@ impl Show {
             Self::Pinned(Pin::Weather) => "weather",
             Self::Pinned(Pin::Route(route)) => route,
             Self::Message(_) => "message",
-            Self::Picture(_) | Self::LatestPicture => PICTURE,
+            Self::Picture(_) => PICTURE,
+            Self::Script(_) => SCRIPT,
+            Self::Latest(name) => name,
         }
     }
 }
@@ -106,13 +113,13 @@ enum Request {
 }
 
 impl Command {
-    /// `has_picture`: whether there is a picture to go back to.
-    pub fn parse(body: &[u8], has_picture: bool) -> Result<Self> {
+    /// `sent`: the name of the picture or script to go back to, if any.
+    pub fn parse(body: &[u8], sent: Option<&'static str>) -> Result<Self> {
         let request =
             serde_json::from_slice(body).context("Not a valid command")?;
         Ok(match request {
             Request::Screen { name, seconds } => Self::Show {
-                show: screen(&name, has_picture)?,
+                show: screen(&name, sent)?,
                 seconds: check_seconds(seconds)?,
             },
             Request::Message {
@@ -131,26 +138,43 @@ impl Command {
         })
     }
 
+    /// A script from `/api/script?seconds=60`.
+    pub fn parse_script(
+        uri: &str,
+        source: &[u8],
+        platform: Platform,
+    ) -> Result<Self> {
+        let seconds = parse_seconds(uri)?;
+        let source = std::str::from_utf8(source).context("Not text")?;
+        let show = Show::Script(Script::check(source, platform)?);
+        Ok(Self::Show { show, seconds })
+    }
+
     /// Raw frames for `/api/picture?frame_ms=200&seconds=60`.
     pub fn parse_picture(uri: &str, frames: Vec<u8>) -> Result<Self> {
         let frame_ms = query(uri, "frame_ms")?.unwrap_or(200);
         Ok(Self::Show {
             show: Show::Picture(Picture::new(frames, frame_ms)?),
-            seconds: check_seconds(query(uri, "seconds")?)?,
+            seconds: parse_seconds(uri)?,
         })
     }
 }
 
+/// `?seconds=60`: how long a picture or script stays on.
+fn parse_seconds(uri: &str) -> Result<Option<u32>> {
+    check_seconds(query(uri, "seconds")?)
+}
+
 /// Every name a "screen" request accepts.
-pub fn screen_names(has_picture: bool) -> Vec<&'static str> {
+pub fn screen_names(sent: Option<&'static str>) -> Vec<&'static str> {
     let apps = AppId::ALL.iter().map(|app| app.name());
     apps.chain(["weather"])
         .chain(mta::routes_shown())
-        .chain(has_picture.then_some(PICTURE))
+        .chain(sent)
         .collect()
 }
 
-fn screen(name: &str, has_picture: bool) -> Result<Show> {
+fn screen(name: &str, sent: Option<&'static str>) -> Result<Show> {
     let same = |known: &str| known.eq_ignore_ascii_case(name);
     if let Some(app) = AppId::ALL.into_iter().find(|app| same(app.name())) {
         return Ok(Show::App(app));
@@ -158,14 +182,14 @@ fn screen(name: &str, has_picture: bool) -> Result<Show> {
     if same("weather") {
         return Ok(Show::Pinned(Pin::Weather));
     }
-    if has_picture && same(PICTURE) {
-        return Ok(Show::LatestPicture);
+    if let Some(sent) = sent.filter(|sent| same(sent)) {
+        return Ok(Show::Latest(sent));
     }
     match mta::routes_shown().find(|route| same(route)) {
         Some(route) => Ok(Show::Pinned(Pin::Route(route))),
         None => bail!(
             "No screen named {name:?}; there are {}",
-            screen_names(has_picture).join(", ")
+            screen_names(sent).join(", ")
         ),
     }
 }
@@ -182,7 +206,7 @@ fn message(text: &str, color: Option<&str>) -> Result<Message> {
 }
 
 /// "#rrggbb"
-fn parse_color(color: &str) -> Result<Rgb888> {
+pub(crate) fn parse_color(color: &str) -> Result<Rgb888> {
     let value = color
         .strip_prefix('#')
         .filter(|hex| hex.len() == 6)
@@ -213,18 +237,29 @@ fn query(uri: &str, key: &str) -> Result<Option<u32>> {
         .transpose()
 }
 
+/// How the script on screen is doing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScriptReport {
+    /// Frames it drew in the last second
+    pub fps: u32,
+    /// Why it stopped
+    pub error: Option<String>,
+}
+
 /// What the sign is showing, for `GET /api/control`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Showing {
-    /// A screen name, "message" or "picture"
+    /// A screen name or "message"
     pub showing: &'static str,
     /// Whether it covers the app the sign was on, which comes back after it
     pub requested: bool,
     /// Seconds until the sign moves on by itself
     pub seconds_left: Option<u32>,
-    /// Whether there is a picture in the rotation
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script: Option<ScriptReport>,
+    /// The screen name of the picture or script in the rotation
     #[serde(skip)]
-    pub has_picture: bool,
+    pub sent: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -255,7 +290,7 @@ impl StatusBoard {
         let showing = self.latest();
         Ok(serde_json::to_vec(&Status {
             brightness,
-            screens: screen_names(showing.has_picture),
+            screens: screen_names(showing.sent),
             showing,
         })?)
     }
@@ -265,11 +300,12 @@ impl StatusBoard {
 mod tests {
     use super::*;
     use crate::apps::picture::FRAME_BYTES;
+    use crate::apps::script::tests::PLATFORM;
     use googletest::prelude::*;
 
     /// A command as "name seconds", or the error
     fn parse(json: &str) -> String {
-        describe(Command::parse(json.as_bytes(), false))
+        describe(Command::parse(json.as_bytes(), None))
     }
 
     fn describe(command: anyhow::Result<Command>) -> String {
@@ -284,7 +320,7 @@ mod tests {
 
     #[gtest]
     fn shows_any_screen_by_name() {
-        for name in screen_names(false) {
+        for name in screen_names(None) {
             let json = format!(r#"{{"action":"screen","name":"{name}"}}"#);
             expect_that!(parse(&json), eq(&format!("{name} None")));
         }
@@ -305,10 +341,10 @@ mod tests {
         let json = r#"{"action":"screen","name":"Picture"}"#;
         expect_that!(parse(json), starts_with("error: No screen named"));
         expect_that!(
-            describe(Command::parse(json.as_bytes(), true)),
+            describe(Command::parse(json.as_bytes(), Some("picture"))),
             eq("picture None")
         );
-        expect_that!(screen_names(true), contains(eq(&PICTURE)));
+        expect_that!(screen_names(Some("script")), contains(eq(&"script")));
     }
 
     #[gtest]
@@ -389,13 +425,34 @@ mod tests {
     }
 
     #[gtest]
+    fn reads_scripts() {
+        let script = |uri: &str, source: &[u8]| {
+            describe(Command::parse_script(uri, source, PLATFORM))
+        };
+        expect_that!(
+            script("/api/script?seconds=9", b"fill(1)"),
+            eq("script Some(9)")
+        );
+        expect_that!(
+            script("/api/script", b"\xff"),
+            eq("error: Not text: \
+            invalid utf-8 sequence of 1 bytes from index 0")
+        );
+        expect_that!(
+            script("/api/script", b"nope()"),
+            contains_substring("nope")
+        );
+    }
+
+    #[gtest]
     fn reports_status_as_json() {
         let board = StatusBoard::default();
         board.publish(Showing {
             showing: "weather",
             requested: true,
             seconds_left: Some(42),
-            has_picture: false,
+            script: None,
+            sent: None,
         });
         expect_that!(
             String::from_utf8(board.to_json(50).unwrap()).unwrap(),

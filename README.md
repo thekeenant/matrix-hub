@@ -48,6 +48,7 @@ Matrix Hub is a Rust-based, dual-core embedded application designed for the ESP3
 - `core/`: Hardware-independent, host-tested logic (see [Testing](#testing)).
   - `core/src/apps/`: The apps (MTA, Plasma, Particles, Settings) and the `AppManager`.
   - `core/src/apps/mta/`: GTFS-RT feed parsing, routes, arrival-board rendering, and the weather screen (`weather/`).
+  - `core/src/apps/script/`: Runs scripts sent to the sign (see [Scripts](#scripts)).
   - `core/src/control.rs`: The remote control commands (see [Remote Control](#remote-control)).
   - `core/src/buffer.rs`, `input.rs`, `net/`, `device_config.rs`: Framebuffer pool, gesture/debounce logic, DNS replies and HTTP body handling, config validation.
 - `src/`: The firmware: hardware glue around `core`.
@@ -56,6 +57,7 @@ Matrix Hub is a Rust-based, dual-core embedded application designed for the ESP3
   - `src/input.rs`: Button and accelerometer drivers.
   - `src/network/`: WiFi manager, captive-portal DNS server, mDNS announcement, HTTP client and server.
   - `src/mta.rs`: Feed and forecast downloads for the MTA app.
+  - `src/script.rs`: The thread scripts run on.
   - `src/diag.rs`: Runtime diagnostics (watchdog, breadcrumbs, coredumps, `/api/debug`).
 - `frontend/`: Preact/Vite web app for device configuration.
 - `proto/`: Protocol Buffer definitions for data exchange.
@@ -107,10 +109,28 @@ Other programs can choose what the sign shows. It answers at `http://matrix-hub.
   ```
 
 - **`POST /api/picture?seconds=60&frame_ms=200`** with 1 to 24 raw frames of 128x32 RGB bytes.
+- **`POST /api/script?seconds=60`** with the text of a script (see [Scripts](#scripts)).
 
-A screen or message covers the current app, and either button dismisses it. A picture becomes an app of its own: the buttons move away from it and back to it, and `{"action": "screen", "name": "picture"}` returns to it. It stays in the rotation until another picture replaces it or the sign restarts.
+A screen or message covers the current app, and either button dismisses it. A picture or a script becomes an app of its own: the buttons move away from it and back to it, and `{"action": "screen", "name": "picture"}` (or `"script"`) returns to it. It stays in the rotation until another picture or script replaces it or the sign restarts.
 
 `seconds` is how long it stays on screen before the sign moves on. Without it, it stays until the next request or button press.
+
+### Scripts
+
+A script is a small [Rhai](https://rhai.rs/book/) program of up to 16 KB that runs once per frame and draws onto a black screen:
+
+```rhai
+paint(t, "x / 128 + t / 10", "1", "y / 64");
+if weather != () {
+    big_text(2, 8, `${weather.temperature}`, "#ffffff");
+}
+```
+
+- **Values**: `t` (seconds since it started), `dt` (seconds since the last frame), `state` (a map that is kept between frames), `weather` (`temperature`, `high`, `low`, `summary`, `sky`, `is_day`, `is_wet`; `()` while there is no forecast) and `trains` (a list of `route`, `direction`, `destination`, `minutes`).
+- **Drawing**: `fill(color)`, `pixel(x, y, color)`, `line(x1, y1, x2, y2, color)`, `rect(x, y, width, height, color)`, `circle(x, y, radius, color)`, and `text`, `medium_text` and `big_text` `(x, y, text, color)`. `text_width(text)` measures `text`. A color is `"#rrggbb"`, `rgb(r, g, b)` from 0 to 255 or `hsv(h, s, v)` from 0 to 1.
+- **Whole screens**: `paint(t, hue, saturation, value)` colors every pixel from three formulas of `x`, `y` and `t`, much faster than a loop over `pixel`.
+
+Scripts can't reach the network, the files or the settings. The first frame runs before the request is answered, so mistakes come back as the response. A script that takes over 500 ms for a frame is stopped. `GET /api/control` reports the frames per second and the error of the latest script.
 
 ## Testing
 

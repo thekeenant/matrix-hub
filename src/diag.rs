@@ -65,7 +65,6 @@ named_enum! {
         // Display thread
         DisplayWait => "display_wait",
         DisplayBrightness => "display_brightness",
-        DisplayClear => "display_clear",
         DisplayDraw => "display_draw",
         DisplayFlip => "display_flip",
         // Background worker
@@ -335,6 +334,8 @@ struct CoredumpReport {
 struct Report {
     firmware: crate::ota::FirmwareInfo,
     uptime_ms: u64,
+    /// Signal strength in dBm: -50 is great, below -75 is bad
+    wifi_rssi: Option<i8>,
     reset_reason: Option<&'static str>,
     now: Value,
     prev_boot: Option<Value>,
@@ -353,6 +354,7 @@ pub fn report_json() -> String {
     let report = Report {
         firmware: crate::ota::firmware_info(),
         uptime_ms: uptime_ms(),
+        wifi_rssi: platform::wifi_rssi(),
         reset_reason: prev.map(|p| p.reset_reason),
         now: crumbs_json(&snapshot_crumbs()),
         prev_boot: prev.and_then(|p| p.crumbs.as_ref()).map(crumbs_json),

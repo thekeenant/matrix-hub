@@ -296,6 +296,15 @@ impl MtaApp {
         }
     }
 
+    /// The latest data, for scripts.
+    pub fn stations(&self) -> &[StationData] {
+        &self.stations
+    }
+
+    pub const fn weather(&self) -> Option<&Forecast> {
+        self.weather.as_ref()
+    }
+
     /// The station showing, or `None` during the weather's turn.
     fn current_station(&self) -> Option<&StationData> {
         self.stations.get(self.current_idx)

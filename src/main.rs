@@ -25,6 +25,7 @@ mod mta;
 mod network;
 mod ota;
 mod platform;
+mod script;
 mod storage;
 mod task;
 
@@ -41,8 +42,7 @@ use network::wifi::WifiManager;
 /// Framebuffers circulating between the main loop and the display, which
 /// always keeps the one it shows
 const FRAMEBUFFER_POOL: usize = 4;
-/// Target frame period. Sleeps round up to the 10ms FreeRTOS tick, so the
-/// loop runs at ~50 fps; apps use the measured frame time.
+/// Target frame period; apps use the measured frame time.
 const FRAME_PERIOD: Duration = Duration::from_millis(16);
 /// Longest frame time passed to apps
 const MAX_FRAME_DT: Duration = Duration::from_millis(100);
@@ -172,12 +172,7 @@ fn main() -> Result<()> {
 /// The apps, in the order the buttons go through them.
 fn app_list() -> Vec<(AppId, AppFactory)> {
     vec![
-        (AppId::Trains, || {
-            Box::new(apps::mta::MtaApp::new(
-                mta::start_fetching,
-                mta::scroll_mode,
-            ))
-        }),
+        (AppId::Trains, || Box::new(mta::new_app())),
         (AppId::Plasma, || Box::new(apps::plasma::PlasmaApp::new())),
         (AppId::Particles, || {
             Box::new(apps::particles::ParticleApp::new())

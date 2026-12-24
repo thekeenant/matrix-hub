@@ -51,7 +51,7 @@ impl Sky {
         }
     }
 
-    const fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Clear => "Clear",
             Self::PartlyCloudy => "Partly cloudy",

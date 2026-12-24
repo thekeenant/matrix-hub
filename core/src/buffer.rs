@@ -44,6 +44,7 @@ impl Framebuffer {
     }
 
     /// Every non-black pixel with its coordinates.
+    #[cfg(test)]
     pub fn lit_pixels(&self) -> impl Iterator<Item = Pixel<Rgb888>> + '_ {
         let width = WIDTH as usize;
         self.pixels

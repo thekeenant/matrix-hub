@@ -13,6 +13,7 @@ embedded-graphics = "0.8.1"
 log = "0.4"
 serde = { version = "1.0", default-features = false, features = ["alloc", "derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
+rhai = { version = "1", default-features = false, features = ["std", "f32_float", "only_i32", "no_module", "no_time", "no_custom_syntax"] }
 rand = { version = "0.8.5", features = ["small_rng"] }
 
 [dev-dependencies]

@@ -1,7 +1,10 @@
 use anyhow::Result;
-use esp_idf_svc::http::server::{Configuration, EspHttpServer};
+use esp_idf_svc::http::server::{
+    Configuration, EspHttpConnection, EspHttpServer, Request,
+};
 use esp_idf_svc::http::Method;
 use esp_idf_svc::io::Write;
+use esp_idf_svc::sys::HTTPD_SOCK_ERR_TIMEOUT;
 
 use log::info;
 use matrix_hub_core::control::{Command, StatusBoard};
@@ -9,6 +12,26 @@ use matrix_hub_core::device_config::{ConfigUpdate, MAX_UPDATE_BYTES};
 use matrix_hub_core::net::body::BodyCollector;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
+
+/// Read part of a request's body. The server gives up on a connection that is
+/// silent for 5 seconds, which happens in the middle of uploads when the
+/// signal is bad, so ask again for up to half a minute.
+pub fn read_patiently(
+    request: &mut Request<&mut EspHttpConnection>,
+    buf: &mut [u8],
+) -> Result<usize> {
+    let mut tries = 6;
+    loop {
+        tries -= 1;
+        match request.read(buf) {
+            Err(e) if tries > 0 && e.0.code() == HTTPD_SOCK_ERR_TIMEOUT => {}
+            result => {
+                return result
+                    .map_err(|e| anyhow::anyhow!("Read failed: {e:?}"))
+            }
+        }
+    }
+}
 
 pub fn start_server(
     credentials_tx: Sender<()>,
@@ -147,9 +170,7 @@ pub fn start_server(
             .and_then(|len| len.parse().ok());
 
         let result = crate::ota::install(content_length, |buf| {
-            request
-                .read(buf)
-                .map_err(|e| anyhow::anyhow!("Read failed: {e:?}"))
+            read_patiently(&mut request, buf)
         });
         match result {
             Ok(bytes) => {

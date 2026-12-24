@@ -65,7 +65,6 @@ named_enum! {
         // Display thread
         DisplayWait => "display_wait",
         DisplayBrightness => "display_brightness",
-        DisplayClear => "display_clear",
         DisplayDraw => "display_draw",
         DisplayFlip => "display_flip",
         // Background worker

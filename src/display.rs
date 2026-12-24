@@ -2,12 +2,12 @@
 
 use anyhow::{anyhow, Context, Result};
 use embedded_graphics::pixelcolor::Rgb888;
-use embedded_graphics::prelude::*;
+use embedded_graphics::pixelcolor::RgbColor;
 use esp_idf_svc::hal::cpu::Core;
 use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
 use esp_idf_svc::sys::hub75::{
-    hub75_c_begin, hub75_c_clear, hub75_c_create, hub75_c_draw_pixel,
-    hub75_c_flip_buffer, hub75_c_set_brightness, hub75_handle_t,
+    hub75_c_begin, hub75_c_create, hub75_c_draw_rgb, hub75_c_flip_buffer,
+    hub75_c_set_brightness, hub75_handle_t,
 };
 use log::info;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::{PanelPins, HEIGHT, PANEL_PINS, WIDTH};
 use crate::diag::{self, Crumb, Stage};
-use matrix_hub_core::buffer::FrameConsumer;
+use matrix_hub_core::buffer::{FrameConsumer, Framebuffer};
 
 /// The driver shows the back buffer only once the panel has finished a pass
 /// over the front buffer, and doesn't say when. Until then the old front
@@ -113,12 +113,8 @@ fn run(frames: &FrameConsumer, ready: &mpsc::SyncSender<()>) {
             LONGEST_REFRESH.saturating_sub(flipped_at.elapsed()),
         );
 
-        diag::DISPLAY.enter(Stage::DisplayClear);
-        display.clear();
-
-        // The panel was just cleared, so only lit pixels need drawing
         diag::DISPLAY.enter(Stage::DisplayDraw);
-        let _ = display.draw_iter(frame.lit_pixels());
+        display.draw(&frame);
 
         diag::DISPLAY.enter(Stage::DisplayFlip);
         display.flip();
@@ -133,8 +129,6 @@ fn run(frames: &FrameConsumer, ready: &mpsc::SyncSender<()>) {
 /// Safe handle to the C++ HUB75 driver (double-buffered).
 pub struct MatrixDisplay {
     handle: hub75_handle_t,
-    width: u16,
-    height: u16,
 }
 
 impl MatrixDisplay {
@@ -165,11 +159,7 @@ impl MatrixDisplay {
             return Err("Failed to initialize Hub75 display hardware");
         }
 
-        Ok(Self {
-            handle,
-            width,
-            height,
-        })
+        Ok(Self { handle })
     }
 
     /// Show the back buffer (swaps at the next frame boundary).
@@ -181,12 +171,28 @@ impl MatrixDisplay {
         }
     }
 
-    /// Clear the back buffer.
-    pub fn clear(&self) {
-        #[allow(unsafe_code, reason = "Calling C FFI to clear Hub75 buffer")]
-        // SAFETY: `handle` is valid for the lifetime of `self`.
-        unsafe {
-            hub75_c_clear(self.handle);
+    /// Fill the back buffer. The driver takes whole rows much faster than
+    /// single pixels.
+    pub fn draw(&self, frame: &Framebuffer) {
+        let mut bytes = [0; WIDTH as usize * 3];
+        let rows = frame.pixels.chunks_exact(WIDTH as usize);
+        for (row, y) in rows.zip(0..) {
+            for (rgb, color) in bytes.chunks_exact_mut(3).zip(row) {
+                rgb.copy_from_slice(&[color.r(), color.g(), color.b()]);
+            }
+            #[allow(unsafe_code, reason = "Calling C FFI to draw a row")]
+            // SAFETY: `handle` is valid, and `bytes` holds one row of
+            // `WIDTH` pixels, which the driver only reads during the call.
+            unsafe {
+                hub75_c_draw_rgb(
+                    self.handle,
+                    0,
+                    y,
+                    WIDTH as u16,
+                    1,
+                    bytes.as_ptr(),
+                );
+            }
         }
     }
 
@@ -196,44 +202,5 @@ impl MatrixDisplay {
         unsafe {
             hub75_c_set_brightness(self.handle, brightness);
         }
-    }
-}
-
-impl DrawTarget for MatrixDisplay {
-    type Color = Rgb888;
-    type Error = core::convert::Infallible;
-
-    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
-    where
-        I: IntoIterator<Item = Pixel<Self::Color>>,
-    {
-        for Pixel(coord, color) in pixels {
-            let (Ok(x), Ok(y)) =
-                (u16::try_from(coord.x), u16::try_from(coord.y))
-            else {
-                continue;
-            };
-            if x < self.width && y < self.height {
-                #[allow(unsafe_code, reason = "Calling C FFI to draw a pixel")]
-                // SAFETY: `handle` is valid and (x, y) is in bounds.
-                unsafe {
-                    hub75_c_draw_pixel(
-                        self.handle,
-                        x,
-                        y,
-                        color.r(),
-                        color.g(),
-                        color.b(),
-                    );
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-impl OriginDimensions for MatrixDisplay {
-    fn size(&self) -> Size {
-        Size::new(u32::from(self.width), u32::from(self.height))
     }
 }

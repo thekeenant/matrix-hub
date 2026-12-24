@@ -81,18 +81,28 @@ fn binary(stack: &mut Vec<Row>, f: fn(&mut Row, &Row)) {
         .for_each(|left| f(left, &right));
 }
 
-/// The chip has no instruction for `f32::floor`, which makes it slow.
+// The chip has no instructions for `f32::floor`, `min`, `max`, `clamp` and
+// `mul_add`, so those are slow library calls. These are not.
+
 pub fn floor(v: f32) -> f32 {
     let toward_zero = v as i32 as f32;
     toward_zero - f32::from(u8::from(toward_zero > v))
 }
 
+pub fn min(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+pub fn max(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
 /// Within 0.002 of the real thing, and several times faster.
 fn fast_sin(radians: f32) -> f32 {
-    let turns = radians / TAU;
+    let turns = radians * (1.0 / TAU);
     let half_turns = 2.0 * (turns - floor(turns + 0.5));
     let wave = 4.0 * half_turns * (1.0 - half_turns.abs());
-    wave * 0.225f32.mul_add(wave.abs(), 0.775)
+    wave * (0.225 * wave.abs() + 0.775)
 }
 
 fn function(name: &str) -> Option<Step> {
@@ -100,10 +110,10 @@ fn function(name: &str) -> Option<Step> {
         "sin" => Step::Unary(|row| each(row, fast_sin)),
         "cos" => Step::Unary(|row| each(row, |v| fast_sin(v + PI / 2.0))),
         "abs" => Step::Unary(|row| each(row, f32::abs)),
-        "sqrt" => Step::Unary(|row| each(row, |v| v.max(0.0).sqrt())),
+        "sqrt" => Step::Unary(|row| each(row, |v| max(v, 0.0).sqrt())),
         "floor" => Step::Unary(|row| each(row, floor)),
-        "min" => Step::Binary(|a, b| pairs(a, b, f32::min)),
-        "max" => Step::Binary(|a, b| pairs(a, b, f32::max)),
+        "min" => Step::Binary(|a, b| pairs(a, b, min)),
+        "max" => Step::Binary(|a, b| pairs(a, b, max)),
         _ => return None,
     })
 }
@@ -165,8 +175,15 @@ impl Parser<'_> {
 
     fn product(&mut self) -> Result<()> {
         self.value()?;
-        while let Some(sign) = self.eat("*/%") {
+        while let Some(mut sign) = self.eat("*/%") {
             self.value()?;
+            // Dividing is slow too, so `x / 9` becomes `x * (1 / 9)`
+            if let ('/', Some(Step::Constant(value))) =
+                (sign, self.steps.last_mut())
+            {
+                *value = value.recip();
+                sign = '*';
+            }
             self.push(Step::Binary(match sign {
                 '*' => |a, b| pairs(a, b, |a, b| a * b),
                 '/' => |a, b| pairs(a, b, |a, b| a / b),
@@ -243,6 +260,7 @@ mod tests {
             ("(1 + 2) * 3", 9.0),
             ("8 - 3 - 2", 3.0),
             ("9 / 2 % 4", 0.5),
+            ("6 / (1 + 2)", 2.0),
             ("-1 % 4", 3.0),
             ("--2", 2.0),
             ("min(3, 2) + max(3, 2)", 5.0),

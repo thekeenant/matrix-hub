@@ -119,6 +119,7 @@ fn draws_shapes() {
         (format!("rect(1, 1, 4, 3, {red})"), 12),
         (format!("rect(1, 1, -4, 3, {red})"), 0),
         (format!("circle(9, 9, 1, {red})"), 4),
+        (format!("for x in 0..5 {{ pixel(x, 0, {red}) }}"), 5),
         (format!("rect(-9, -9, 999999, 1e9, {red})"), 128 * 32),
     ] {
         expect_that!(lit(&shape), eq(pixels), "{shape}");

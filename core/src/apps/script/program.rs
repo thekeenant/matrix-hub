@@ -6,8 +6,9 @@ use crate::apps::mta::render::resolve_destination;
 use crate::apps::mta::weather::forecast::Forecast;
 use anyhow::{Result, anyhow};
 use rhai::packages::{
-    ArithmeticPackage, BasicArrayPackage, BasicMapPackage, BasicMathPackage,
-    LogicPackage, MoreStringPackage, Package,
+    ArithmeticPackage, BasicArrayPackage, BasicIteratorPackage,
+    BasicMapPackage, BasicMathPackage, LanguageCorePackage, LogicPackage,
+    MoreStringPackage, Package,
 };
 use rhai::{AST, Array, Dynamic, Engine, EvalAltResult, Map, Scope};
 use std::cell::Cell;
@@ -132,6 +133,8 @@ fn arrivals(stations: &[StationData]) -> Array {
 fn engine(canvas: &Canvas, deadline: &Rc<Cell<Instant>>) -> Engine {
     let mut engine = Engine::new_raw();
     engine
+        .register_global_module(LanguageCorePackage::new().as_shared_module())
+        .register_global_module(BasicIteratorPackage::new().as_shared_module())
         .register_global_module(ArithmeticPackage::new().as_shared_module())
         .register_global_module(LogicPackage::new().as_shared_module())
         .register_global_module(BasicMathPackage::new().as_shared_module())

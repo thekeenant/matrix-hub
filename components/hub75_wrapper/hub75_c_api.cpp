@@ -42,22 +42,16 @@ bool hub75_c_begin(hub75_handle_t handle) {
     return driver->begin();
 }
 
-void hub75_c_draw_pixel(hub75_handle_t handle, uint16_t x, uint16_t y, uint8_t r, uint8_t g, uint8_t b) {
+void hub75_c_draw_rgb(hub75_handle_t handle, uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint8_t* rgb) {
     if (!handle) return;
     auto driver = static_cast<Hub75Driver*>(handle);
-    driver->set_pixel(x, y, r, g, b);
+    driver->draw_pixels(x, y, w, h, rgb, Hub75PixelFormat::RGB888, Hub75ColorOrder::RGB);
 }
 
 void hub75_c_flip_buffer(hub75_handle_t handle) {
     if (!handle) return;
     auto driver = static_cast<Hub75Driver*>(handle);
     driver->flip_buffer();
-}
-
-void hub75_c_clear(hub75_handle_t handle) {
-    if (!handle) return;
-    auto driver = static_cast<Hub75Driver*>(handle);
-    driver->clear();
 }
 
 void hub75_c_set_brightness(hub75_handle_t handle, uint8_t brightness) {

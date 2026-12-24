@@ -1,6 +1,6 @@
 //! What scripts draw with.
 
-use crate::apps::formula::{Formula, floor};
+use crate::apps::formula::{Formula, floor, max, min};
 use crate::apps::message::{draw_line, plain, text_width};
 use crate::buffer::Framebuffer;
 use crate::config::WIDTH;
@@ -176,14 +176,15 @@ fn packed(color: Rgb888) -> i32 {
 }
 
 fn hsv(hue: f32, saturation: f32, value: f32) -> Rgb888 {
-    let s = saturation.clamp(0.0, 1.0);
-    let v = value.clamp(0.0, 1.0) * 255.0;
+    let unit = |v: f32| max(min(v, 1.0), 0.0);
+    let s = unit(saturation);
+    let v = unit(value) * 255.0;
     let sixths = (hue - floor(hue)) * 6.0;
     // How far each channel is from the hue, from 0 to 1
     let channel = |offset: f32| {
         let k = offset + sixths;
         let k = if k >= 6.0 { k - 6.0 } else { k };
-        (v * s.mul_add(-k.min(4.0 - k).clamp(0.0, 1.0), 1.0)) as u8
+        (v * (1.0 - s * unit(min(k, 4.0 - k)))) as u8
     };
     Rgb888::new(channel(5.0), channel(3.0), channel(1.0))
 }

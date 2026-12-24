@@ -1,7 +1,6 @@
 //! HUB75 panel driver binding and the display thread that feeds it.
 
 use anyhow::{anyhow, Context, Result};
-use embedded_graphics::pixelcolor::Rgb888;
 use embedded_graphics::pixelcolor::RgbColor;
 use esp_idf_svc::hal::cpu::Core;
 use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
@@ -65,11 +64,8 @@ fn run(frames: &FrameConsumer, ready: &mpsc::SyncSender<()>) {
         esp_idf_svc::hal::cpu::core()
     );
 
-    let mut display =
-        MatrixDisplay::new(WIDTH as u16, HEIGHT as u16, &PANEL_PINS)
-            .unwrap_or_else(|e| {
-                panic!("Failed to initialize matrix display: {e}")
-            });
+    let display = MatrixDisplay::new(WIDTH as u16, HEIGHT as u16, &PANEL_PINS)
+        .unwrap_or_else(|e| panic!("Failed to initialize matrix display: {e}"));
     info!("Display hardware ready");
     let _ = ready.send(());
 

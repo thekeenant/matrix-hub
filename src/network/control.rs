@@ -91,9 +91,7 @@ fn read_body(
     let mut body = BodyCollector::new(length, max_bytes)?;
     let mut buf = [0u8; 1024];
     loop {
-        let n = request
-            .read(&mut buf)
-            .map_err(|e| anyhow!("Read failed: {e:?}"))?;
+        let n = super::server::read_patiently(request, &mut buf)?;
         if n == 0 {
             return body.finish();
         }

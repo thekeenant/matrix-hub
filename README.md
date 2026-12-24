@@ -9,7 +9,7 @@ Matrix Hub is a Rust-based, dual-core embedded application designed for the ESP3
 
 - **High-Performance Rendering**: Utilizes ESP32's dual cores. Core 1 is dedicated entirely to high-priority display driving and DMA memory management, ensuring smooth, flicker-free rendering. Core 0 handles application logic, networking, and asynchronous tasks.
 - **Built-in Apps**:
-  - **MTA**: Real-time subway arrivals and transit information.
+  - **MTA**: Real-time subway arrivals and transit information, with the weather taking a turn after the stations.
   - **Plasma**: A mesmerizing, math-based plasma visualizer.
   - **Particles**: A physics-based particle system.
   - **Settings**: Device information and configuration.
@@ -47,14 +47,14 @@ Matrix Hub is a Rust-based, dual-core embedded application designed for the ESP3
 
 - `core/`: Hardware-independent, host-tested logic (see [Testing](#testing)).
   - `core/src/apps/`: The apps (MTA, Plasma, Particles, Settings) and the `AppManager`.
-  - `core/src/apps/mta/`: GTFS-RT feed parsing, routes, and arrival-board rendering.
+  - `core/src/apps/mta/`: GTFS-RT feed parsing, routes, arrival-board rendering, and the weather screen (`weather/`).
   - `core/src/buffer.rs`, `input.rs`, `net/`, `device_config.rs`: Framebuffer pool, gesture/debounce logic, DNS replies and HTTP body handling, config validation.
 - `src/`: The firmware: hardware glue around `core`.
   - `src/platform.rs`: Safe wrappers around ESP-IDF APIs (the only home of raw FFI).
   - `src/display.rs`: HUB75 driver binding and the display thread.
   - `src/input.rs`: Button and accelerometer drivers.
   - `src/network/`: WiFi manager, captive-portal DNS server, HTTP client and server.
-  - `src/mta.rs`: Feed downloads for the MTA app.
+  - `src/mta.rs`: Feed and forecast downloads for the MTA app.
   - `src/diag.rs`: Runtime diagnostics (watchdog, breadcrumbs, coredumps, `/api/debug`).
 - `frontend/`: Preact/Vite web app for device configuration.
 - `proto/`: Protocol Buffer definitions for data exchange.
@@ -101,7 +101,7 @@ cargo test
 cargo llvm-cov --fail-under-lines 100   # CI requires 100% line coverage
 ```
 
-The MTA renderer also has golden-image tests (`core/src/apps/mta/render_golden.rs`) that fail if any scenario's pixels change; after an intentional layout change, update the recorded fingerprints (run with `--nocapture` to print them). The firmware crate (`src/`) is the hardware glue around `core`: drivers, WiFi, servers, and diagnostics.
+The MTA and weather renderers also have golden-image tests (`render_golden.rs` in `core/src/apps/mta/` and its `weather/`) that fail if any scenario's pixels change; after an intentional layout change, update the recorded fingerprints (run with `--nocapture` to print them). The firmware crate (`src/`) is the hardware glue around `core`: drivers, WiFi, servers, and diagnostics.
 
 ## Diagnostics
 

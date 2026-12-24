@@ -29,6 +29,8 @@ hub75_handle_t hub75_c_create(
     config.pins.clk = clk;
     config.double_buffer = true; // Use double buffering
     config.brightness = 128;
+    // The default of 60 gave 76 Hz, slow enough to see. display.rs relies on this.
+    config.min_refresh_rate = 120;
     
     Hub75Driver* driver = new Hub75Driver(config);
     return static_cast<hub75_handle_t>(driver);

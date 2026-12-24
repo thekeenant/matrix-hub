@@ -11,11 +11,18 @@ use esp_idf_svc::sys::hub75::{
 };
 use log::info;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::config::{PanelPins, HEIGHT, PANEL_PINS, WIDTH};
 use crate::diag::{self, Crumb, Stage};
 use matrix_hub_core::buffer::FrameConsumer;
+
+/// The driver shows the back buffer only once the panel has finished a pass
+/// over the front buffer, and doesn't say when. Until then the old front
+/// buffer is still on screen, and clearing it to draw the next frame made
+/// the picture flicker. A pass takes at most this long: the driver refreshes
+/// at `min_refresh_rate` (120 Hz, hub75_c_api.cpp) or faster.
+const LONGEST_REFRESH: Duration = Duration::from_micros(1_000_000 / 120 + 1);
 
 /// Start the display thread on core 1 and wait until the panel (and its DMA
 /// buffers) are initialised. Frames arrive through `frames`.
@@ -73,6 +80,9 @@ fn run(frames: &FrameConsumer, ready: &mpsc::SyncSender<()>) {
     // watchdog panics, saves a coredump, and reboots.
     diag::watch_current_thread();
 
+    let mut shown = None;
+    let mut flipped_at = Instant::now();
+
     loop {
         diag::feed_watchdog();
         diag::DISPLAY.enter(Stage::DisplayWait);
@@ -92,6 +102,17 @@ fn run(frames: &FrameConsumer, ready: &mpsc::SyncSender<()>) {
             display.set_brightness(brightness);
         }
 
+        diag::inc(Crumb::DisplayFrames);
+        // Most frames are the same as the one before
+        if shown.as_ref() == Some(&frame) {
+            frames.release(frame);
+            continue;
+        }
+
+        std::thread::sleep(
+            LONGEST_REFRESH.saturating_sub(flipped_at.elapsed()),
+        );
+
         diag::DISPLAY.enter(Stage::DisplayClear);
         display.clear();
 
@@ -101,9 +122,11 @@ fn run(frames: &FrameConsumer, ready: &mpsc::SyncSender<()>) {
 
         diag::DISPLAY.enter(Stage::DisplayFlip);
         display.flip();
-        diag::inc(Crumb::DisplayFrames);
+        flipped_at = Instant::now();
 
-        frames.release(frame);
+        if let Some(previous) = shown.replace(frame) {
+            frames.release(previous);
+        }
     }
 }
 

@@ -20,6 +20,9 @@ const MAX_MESSAGE_CHARS: usize = 200;
 /// Longest time a request can hold the screen: a day
 const MAX_SECONDS: u32 = 24 * 60 * 60;
 
+/// The screen name of the latest picture, once there is one
+pub const PICTURE: &str = "picture";
+
 /// The built-in apps, by the names requests use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppId {
@@ -55,7 +58,10 @@ pub enum Show {
     App(AppId),
     Pinned(Pin),
     Message(Message),
+    /// A new picture, which joins the rotation
     Picture(Picture),
+    /// The picture that is already in the rotation
+    LatestPicture,
 }
 
 impl Show {
@@ -66,7 +72,7 @@ impl Show {
             Self::Pinned(Pin::Weather) => "weather",
             Self::Pinned(Pin::Route(route)) => route,
             Self::Message(_) => "message",
-            Self::Picture(_) => "picture",
+            Self::Picture(_) | Self::LatestPicture => PICTURE,
         }
     }
 }
@@ -100,12 +106,13 @@ enum Request {
 }
 
 impl Command {
-    pub fn parse(body: &[u8]) -> Result<Self> {
+    /// `has_picture`: whether there is a picture to go back to.
+    pub fn parse(body: &[u8], has_picture: bool) -> Result<Self> {
         let request =
             serde_json::from_slice(body).context("Not a valid command")?;
         Ok(match request {
             Request::Screen { name, seconds } => Self::Show {
-                show: screen(&name)?,
+                show: screen(&name, has_picture)?,
                 seconds: check_seconds(seconds)?,
             },
             Request::Message {
@@ -135,12 +142,15 @@ impl Command {
 }
 
 /// Every name a "screen" request accepts.
-pub fn screen_names() -> Vec<&'static str> {
+pub fn screen_names(has_picture: bool) -> Vec<&'static str> {
     let apps = AppId::ALL.iter().map(|app| app.name());
-    apps.chain(["weather"]).chain(mta::routes_shown()).collect()
+    apps.chain(["weather"])
+        .chain(mta::routes_shown())
+        .chain(has_picture.then_some(PICTURE))
+        .collect()
 }
 
-fn screen(name: &str) -> Result<Show> {
+fn screen(name: &str, has_picture: bool) -> Result<Show> {
     let same = |known: &str| known.eq_ignore_ascii_case(name);
     if let Some(app) = AppId::ALL.into_iter().find(|app| same(app.name())) {
         return Ok(Show::App(app));
@@ -148,11 +158,14 @@ fn screen(name: &str) -> Result<Show> {
     if same("weather") {
         return Ok(Show::Pinned(Pin::Weather));
     }
+    if has_picture && same(PICTURE) {
+        return Ok(Show::LatestPicture);
+    }
     match mta::routes_shown().find(|route| same(route)) {
         Some(route) => Ok(Show::Pinned(Pin::Route(route))),
         None => bail!(
             "No screen named {name:?}; there are {}",
-            screen_names().join(", ")
+            screen_names(has_picture).join(", ")
         ),
     }
 }
@@ -205,10 +218,13 @@ fn query(uri: &str, key: &str) -> Result<Option<u32>> {
 pub struct Showing {
     /// A screen name, "message" or "picture"
     pub showing: &'static str,
-    /// Whether a request put it there, over what the sign was doing
+    /// Whether it covers the app the sign was on, which comes back after it
     pub requested: bool,
-    /// Seconds until the sign goes back to normal by itself
+    /// Seconds until the sign moves on by itself
     pub seconds_left: Option<u32>,
+    /// Whether there is a picture in the rotation
+    #[serde(skip)]
+    pub has_picture: bool,
 }
 
 #[derive(Serialize)]
@@ -228,16 +244,19 @@ impl StatusBoard {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = showing;
     }
 
-    pub fn to_json(&self, brightness: u8) -> Result<Vec<u8>> {
-        let showing = self
-            .0
+    pub fn latest(&self) -> Showing {
+        self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+            .clone()
+    }
+
+    pub fn to_json(&self, brightness: u8) -> Result<Vec<u8>> {
+        let showing = self.latest();
         Ok(serde_json::to_vec(&Status {
-            showing,
             brightness,
-            screens: screen_names(),
+            screens: screen_names(showing.has_picture),
+            showing,
         })?)
     }
 }
@@ -250,7 +269,7 @@ mod tests {
 
     /// A command as "name seconds", or the error
     fn parse(json: &str) -> String {
-        describe(Command::parse(json.as_bytes()))
+        describe(Command::parse(json.as_bytes(), false))
     }
 
     fn describe(command: anyhow::Result<Command>) -> String {
@@ -265,7 +284,7 @@ mod tests {
 
     #[gtest]
     fn shows_any_screen_by_name() {
-        for name in screen_names() {
+        for name in screen_names(false) {
             let json = format!(r#"{{"action":"screen","name":"{name}"}}"#);
             expect_that!(parse(&json), eq(&format!("{name} None")));
         }
@@ -279,6 +298,17 @@ mod tests {
             eq("error: No screen named \"Q\"; there are trains, plasma, \
                 particles, settings, weather, E, G, 7")
         );
+    }
+
+    #[gtest]
+    fn knows_the_picture_only_once_there_is_one() {
+        let json = r#"{"action":"screen","name":"Picture"}"#;
+        expect_that!(parse(json), starts_with("error: No screen named"));
+        expect_that!(
+            describe(Command::parse(json.as_bytes(), true)),
+            eq("picture None")
+        );
+        expect_that!(screen_names(true), contains(eq(&PICTURE)));
     }
 
     #[gtest]
@@ -365,6 +395,7 @@ mod tests {
             showing: "weather",
             requested: true,
             seconds_left: Some(42),
+            has_picture: false,
         });
         expect_that!(
             String::from_utf8(board.to_json(50).unwrap()).unwrap(),

@@ -21,8 +21,9 @@ pub fn register(
     commands: Sender<Command>,
     status: Arc<StatusBoard>,
 ) -> Result<()> {
+    let board = Arc::clone(&status);
     server.fn_handler("/api/control", Method::Get, move |request| {
-        let body = status.to_json(crate::storage::brightness())?;
+        let body = board.to_json(crate::storage::brightness())?;
         let headers = [
             ("Content-Type", "application/json"),
             ("Cache-Control", "no-store"),
@@ -36,7 +37,7 @@ pub fn register(
     let pictures = commands.clone();
     server.fn_handler("/api/control", Method::Post, move |request| {
         handle(request, &commands, MAX_COMMAND_BYTES, |_, body| {
-            Command::parse(&body)
+            Command::parse(&body, status.latest().has_picture)
         })
     })?;
     server.fn_handler("/api/picture", Method::Post, move |request| {

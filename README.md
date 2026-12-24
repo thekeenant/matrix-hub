@@ -108,7 +108,9 @@ Other programs can choose what the sign shows. It answers at `http://matrix-hub.
 
 - **`POST /api/picture?seconds=60&frame_ms=200`** with 1 to 24 raw frames of 128x32 RGB bytes.
 
-Without `seconds`, a screen, message or picture stays until the next request. Either button goes back to normal.
+A screen or message covers the current app, and either button dismisses it. A picture becomes an app of its own: the buttons move away from it and back to it, and `{"action": "screen", "name": "picture"}` returns to it. It stays in the rotation until another picture replaces it or the sign restarts.
+
+`seconds` is how long it stays on screen before the sign moves on. Without it, it stays until the next request or button press.
 
 ## Testing
 

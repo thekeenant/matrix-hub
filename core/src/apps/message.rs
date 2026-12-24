@@ -55,7 +55,7 @@ impl Message {
 
 /// The fonts are ASCII only: swap typographic marks for their plain
 /// versions, and anything else for "?".
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -88,7 +88,7 @@ fn wrap(text: &str, columns: usize) -> Option<Vec<String>> {
     Some(lines)
 }
 
-fn draw_line(
+pub(super) fn draw_line(
     fb: &mut Framebuffer,
     text: &str,
     font: &MonoFont,
@@ -104,7 +104,7 @@ fn draw_line(
     .draw(fb);
 }
 
-fn text_width(text: &str, font: &MonoFont) -> i32 {
+pub(super) fn text_width(text: &str, font: &MonoFont) -> i32 {
     text.len() as i32 * font.character_size.width as i32
 }
 

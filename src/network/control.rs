@@ -1,20 +1,26 @@
-//! Remote control endpoints: `/api/control` and `/api/picture`. What they
+//! Remote control endpoints: `/api/control`, `/api/picture` and `/api/script`. What they
 //! accept is defined in [`matrix_hub_core::control`].
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use esp_idf_svc::http::server::{EspHttpConnection, EspHttpServer, Request};
 use esp_idf_svc::http::Method;
 use esp_idf_svc::io::Write;
-use matrix_hub_core::apps::picture;
-use matrix_hub_core::control::{Command, StatusBoard, MAX_COMMAND_BYTES};
+use matrix_hub_core::apps::{picture, script};
+use matrix_hub_core::control::{
+    self, Command, ScriptRequest, StatusBoard, MAX_COMMAND_BYTES,
+};
 use matrix_hub_core::net::auth::bearer_matches;
 use matrix_hub_core::net::body::BodyCollector;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Must be presented as `Authorization: Bearer <token>`. Separate from the
 /// OTA password, so whoever controls the screen can't replace the firmware.
 const CONTROL_TOKEN: &str = dotenvy_macro::dotenv!("CONTROL_TOKEN");
+
+/// The main loop starts a script within a frame or two
+const SCRIPT_START_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn register(
     server: &mut EspHttpServer<'static>,
@@ -35,37 +41,47 @@ pub fn register(
     })?;
 
     let pictures = commands.clone();
+    let scripts = commands.clone();
     server.fn_handler("/api/control", Method::Post, move |request| {
-        handle(request, &commands, MAX_COMMAND_BYTES, |_, body| {
-            Command::parse(&body, status.latest().has_picture)
+        handle(request, MAX_COMMAND_BYTES, |_, body| {
+            let command = Command::parse(&body, status.latest().sent)?;
+            carry_out(command, &commands)
         })
     })?;
     server.fn_handler("/api/picture", Method::Post, move |request| {
-        handle(
-            request,
-            &pictures,
-            picture::MAX_BYTES,
-            Command::parse_picture,
-        )
+        handle(request, picture::MAX_BYTES, |uri, body| {
+            carry_out(Command::parse_picture(uri, body)?, &pictures)
+        })
+    })?;
+    server.fn_handler("/api/script", Method::Post, move |request| {
+        handle(request, script::MAX_SOURCE_BYTES, |uri, body| {
+            let (reply, answer) = mpsc::channel();
+            let request = ScriptRequest {
+                source: String::from_utf8(body)?,
+                seconds: control::parse_seconds(uri)?,
+                reply,
+            };
+            carry_out(Command::Script(request), &scripts)?;
+            answer
+                .recv_timeout(SCRIPT_START_TIMEOUT)
+                .context("The script didn't start")?
+        })
     })?;
     Ok(())
 }
 
-/// Check the token, read and parse the request, and pass the command to the
-/// main loop. The answer says what was wrong if it isn't valid.
+/// Check the token, read the request and `run` it. The answer says what was wrong if it isn't valid.
 fn handle(
     mut request: Request<&mut EspHttpConnection>,
-    commands: &Sender<Command>,
     max_bytes: usize,
-    parse: impl FnOnce(&str, Vec<u8>) -> Result<Command>,
+    run: impl FnOnce(&str, Vec<u8>) -> Result<()>,
 ) -> Result<()> {
     let (status, answer) =
         if bearer_matches(request.header("Authorization"), CONTROL_TOKEN) {
             let uri = request.uri().to_string();
-            let command = read_body(&mut request, max_bytes)
-                .and_then(|body| parse(&uri, body))
-                .and_then(|command| carry_out(command, commands));
-            match command {
+            let outcome = read_body(&mut request, max_bytes)
+                .and_then(|body| run(&uri, body));
+            match outcome {
                 Ok(()) => (200, "OK".to_string()),
                 Err(e) => (400, format!("{e:#}")),
             }

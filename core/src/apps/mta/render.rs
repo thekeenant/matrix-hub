@@ -410,7 +410,7 @@ fn render_row(
 
 /// The train's terminal station name, or the route's usual destination in
 /// that direction if the terminal is unknown.
-fn resolve_destination<'a>(train: &Train, direction: &'a str) -> &'a str {
+pub fn resolve_destination<'a>(train: &Train, direction: &'a str) -> &'a str {
     // Platform IDs end in N/S; names are listed under the parent station
     let terminal = train.terminal_stop_id.as_str();
     let parent = terminal.strip_suffix(['N', 'S']).unwrap_or(terminal);

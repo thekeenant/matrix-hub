@@ -296,6 +296,22 @@ impl MtaApp {
         }
     }
 
+    #[cfg(test)]
+    pub fn with_state(state: StationState) -> Self {
+        let mut app = Self::new(|_| Box::new(()), ScrollMode::default);
+        app.stations[0].state = state;
+        app
+    }
+
+    /// The latest data, for scripts.
+    pub fn stations(&self) -> &[StationData] {
+        &self.stations
+    }
+
+    pub const fn weather(&self) -> Option<&Forecast> {
+        self.weather.as_ref()
+    }
+
     /// The station showing, or `None` during the weather's turn.
     fn current_station(&self) -> Option<&StationData> {
         self.stations.get(self.current_idx)

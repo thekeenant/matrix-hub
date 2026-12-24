@@ -29,9 +29,11 @@ mod storage;
 mod task;
 
 use matrix_hub_core::apps::manager::{AppFactory, AppManager};
+use matrix_hub_core::apps::mta::MtaApp;
+use matrix_hub_core::apps::script::Script;
 use matrix_hub_core::apps::{self as apps, Frame};
 use matrix_hub_core::buffer::{self as buffer, FrameProducer};
-use matrix_hub_core::control::{AppId, Command, StatusBoard};
+use matrix_hub_core::control::{AppId, Command, ScriptRequest, StatusBoard};
 use matrix_hub_core::util::Interval;
 
 use diag::{Crumb, Stage};
@@ -41,8 +43,7 @@ use network::wifi::WifiManager;
 /// Framebuffers circulating between the main loop and the display, which
 /// always keeps the one it shows
 const FRAMEBUFFER_POOL: usize = 4;
-/// Target frame period. Sleeps round up to the 10ms FreeRTOS tick, so the
-/// loop runs at ~50 fps; apps use the measured frame time.
+/// Target frame period; apps use the measured frame time.
 const FRAME_PERIOD: Duration = Duration::from_millis(16);
 /// Longest frame time passed to apps
 const MAX_FRAME_DT: Duration = Duration::from_millis(100);
@@ -142,6 +143,7 @@ fn main() -> Result<()> {
         for command in commands_rx.try_iter() {
             match command {
                 Command::Show { show, seconds } => apps.show(show, seconds),
+                Command::Script(script) => start_script(&mut apps, script),
                 Command::Normal => apps.back_to_normal(),
                 // Already saved by the server; the display reads it itself
                 Command::Brightness(_) => {}
@@ -170,14 +172,13 @@ fn main() -> Result<()> {
 }
 
 /// The apps, in the order the buttons go through them.
+fn trains_app() -> MtaApp {
+    MtaApp::new(mta::start_fetching, mta::scroll_mode)
+}
+
 fn app_list() -> Vec<(AppId, AppFactory)> {
     vec![
-        (AppId::Trains, || {
-            Box::new(apps::mta::MtaApp::new(
-                mta::start_fetching,
-                mta::scroll_mode,
-            ))
-        }),
+        (AppId::Trains, || Box::new(trains_app())),
         (AppId::Plasma, || Box::new(apps::plasma::PlasmaApp::new())),
         (AppId::Particles, || {
             Box::new(apps::particles::ParticleApp::new())
@@ -186,6 +187,15 @@ fn app_list() -> Vec<(AppId, AppFactory)> {
             Box::new(apps::settings::SettingsApp::new(config::AP_SSID))
         }),
     ]
+}
+
+/// Start a script and tell its sender whether that worked. It can't be built
+/// on the server's thread: it can't move between threads.
+fn start_script(apps: &mut AppManager, request: ScriptRequest) {
+    let started = Script::start(&request.source, trains_app)
+        .map(|script| apps.show_script(script, request.seconds));
+    // The sender may have given up waiting
+    let _ = request.reply.send(started);
 }
 
 /// Draw the current frame into a free buffer and hand it to the display.

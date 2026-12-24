@@ -1,9 +1,11 @@
+mod formula;
 pub mod manager;
 pub mod message;
 pub mod mta;
 pub mod particles;
 pub mod picture;
 pub mod plasma;
+pub mod script;
 pub mod settings;
 
 use crate::buffer::Framebuffer;

@@ -24,7 +24,7 @@ use crate::diag::{self, Crumb};
 /// HTTP response confirming the save can reach the browser first.
 const CREDENTIALS_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
-/// While disconnected in client-only mode, retry this often (in `check` calls,
+/// While disconnected, retry this often (in `check` calls,
 /// i.e. seconds).
 const RECONNECT_EVERY_CHECKS: u32 = 15;
 
@@ -105,10 +105,17 @@ impl WifiManager {
                 self.retry_periodically();
                 NetworkStatus::Connecting
             }
-            None => self.access_point_ip().map_or(
-                NetworkStatus::Connecting,
-                NetworkStatus::SetupAccessPoint,
-            ),
+            None => {
+                // The first attempt after a restart can fail too. Retrying
+                // disturbs the setup AP, so not while someone is using it.
+                if !crate::platform::setup_ap_in_use() {
+                    self.retry_periodically();
+                }
+                self.access_point_ip().map_or(
+                    NetworkStatus::Connecting,
+                    NetworkStatus::SetupAccessPoint,
+                )
+            }
         };
 
         diag::set(Crumb::WifiConnected, u32::from(self.status.is_connected()));
@@ -174,8 +181,7 @@ impl WifiManager {
     }
 
     /// Neither ESP-IDF nor EspWifi reconnects by itself after the link drops
-    /// (router reboot, DHCP failure, interference...). In client-only mode,
-    /// retry periodically. (With the AP up we don't, as scans disrupt it.)
+    /// (router reboot, DHCP failure, interference...), so retry periodically.
     fn retry_periodically(&mut self) {
         self.checks_disconnected += 1;
         if self.checks_disconnected % RECONNECT_EVERY_CHECKS == 0 {

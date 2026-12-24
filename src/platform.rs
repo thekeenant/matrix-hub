@@ -23,6 +23,14 @@ pub fn uptime_ms() -> u64 {
     u64::try_from(us / 1000).unwrap_or(0)
 }
 
+/// Whether a phone or computer is connected to the setup AP.
+pub fn setup_ap_in_use() -> bool {
+    let mut stations = sys::wifi_sta_list_t::default();
+    // SAFETY: the pointer is valid for the call, which only fills it in.
+    let result = unsafe { sys::esp_wifi_ap_get_sta_list(&mut stations) };
+    esp!(result).is_ok() && stations.num > 0
+}
+
 /// Strength of the WiFi signal in dBm, while connected.
 pub fn wifi_rssi() -> Option<i8> {
     let mut access_point = sys::wifi_ap_record_t::default();
